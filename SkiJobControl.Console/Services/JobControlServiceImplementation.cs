@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Grpc.Core;
 using SkiJobControl.Console.Telemetry;
 using SkiJobControl.Protos;
@@ -7,17 +8,24 @@ namespace SkiJobControl.Console.Services;
 public class JobControlServiceImplementation : JobControlService.JobControlServiceBase
 {
     private readonly INodeStatusBroadcaster _broadcaster;
+    private readonly ISystemEventLog _events;
     private readonly NodeSessionManager _sessionManager;
     private readonly ConsoleMetrics _metrics;
     private readonly ILogger<JobControlServiceImplementation> _logger;
 
+    // Last reported "status|jobId" per worker, so only changes are written to the event log.
+    // gRPC services are transient, so this must be static to survive across sessions.
+    private static readonly ConcurrentDictionary<string, string> WorkerStates = new();
+
     public JobControlServiceImplementation(
         INodeStatusBroadcaster broadcaster,
+        ISystemEventLog events,
         NodeSessionManager sessionManager,
         ConsoleMetrics metrics,
         ILogger<JobControlServiceImplementation> logger)
     {
         _broadcaster = broadcaster;
+        _events = events;
         _sessionManager = sessionManager;
         _metrics = metrics;
         _logger = logger;
@@ -47,6 +55,7 @@ public class JobControlServiceImplementation : JobControlService.JobControlServi
                         _logger.LogWarning("Node {NodeId} re-registered from {Peer}; previous session was from {OldPeer}.", nodeId, context.Peer, replacedPeer);
                     }
                     _logger.LogInformation("Node {NodeId} connected from {Peer}.", nodeId, context.Peer);
+                    await _events.WriteAsync(SystemEventLevel.Info, $"Node connected: {nodeId}", context.CancellationToken);
                 }
                 else if (status.NodeId != nodeId)
                 {
@@ -58,6 +67,7 @@ public class JobControlServiceImplementation : JobControlService.JobControlServi
                 _sessionManager.UpdateStatus(nodeId, status);
                 _metrics.StatusUpdates.Add(1);
                 await _broadcaster.NodeStatusUpdatedAsync(status, context.CancellationToken);
+                await LogWorkerChangesAsync(status, context.CancellationToken);
             }
             _logger.LogInformation("Node {NodeId} closed its stream.", nodeId);
         }
@@ -73,13 +83,33 @@ public class JobControlServiceImplementation : JobControlService.JobControlServi
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error in session for node {NodeId}", nodeId);
+            await _events.WriteAsync(SystemEventLevel.Error, $"Session error on node {nodeId ?? "unknown"}: {ex.Message}");
         }
         finally
         {
             if (nodeId is not null && _sessionManager.Unregister(nodeId, responseStream))
             {
                 await _broadcaster.NodeDisconnectedAsync(nodeId);
+                await _events.WriteAsync(SystemEventLevel.Warn, $"Node disconnected: {nodeId}");
+                foreach (var key in WorkerStates.Keys.Where(k => k.StartsWith(nodeId + "|", StringComparison.Ordinal)))
+                {
+                    WorkerStates.TryRemove(key, out _);
+                }
             }
+        }
+    }
+
+    private async Task LogWorkerChangesAsync(NodeStatus status, CancellationToken ct)
+    {
+        foreach (var worker in status.Workers)
+        {
+            var key = $"{status.NodeId}|{worker.ProcessId}";
+            var state = $"{worker.Status}|{worker.JobId}";
+            if (WorkerStates.TryGetValue(key, out var previous) && previous == state) continue;
+
+            WorkerStates[key] = state;
+            var job = string.IsNullOrEmpty(worker.JobId) ? "N/A" : worker.JobId;
+            await _events.WriteAsync(SystemEventLevel.Info, $"{status.NodeId} Worker {worker.ProcessId} => {worker.Status} (Job: {job})", ct);
         }
     }
 }

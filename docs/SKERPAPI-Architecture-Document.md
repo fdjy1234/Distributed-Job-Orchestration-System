@@ -80,8 +80,25 @@ graph TB
 | `JobMaintenance` | 每 `LeaseRenewIntervalSeconds`：殺掉超過 `JobTimeoutSeconds` 的 Worker、續租進行中任務（續租失敗即 `CancelJob`）、每 `ReclaimIntervalSeconds` 回收過期租約 |
 | `WorkerProcessManager` (`IWorkerPool`) | 行程池：啟動/補足/縮減、解析 Worker JSON 訊息、`KillWorker`、`KillTimedOutWorkers`、`Scale`；事件 `WorkerLostJob`、`JobCompleted` |
 | `NodeControlState` | Pause / Resume / Drain 旗標 |
-| `HostService` | 組合上述迴圈；以 Channel 佇列處理 Worker 事件（無 fire-and-forget） |
+| `HostService` | 組合上述迴圈；以 Channel 佇列處理 Worker 事件（無 fire-and-forget）；每 10 秒輸出 `HealthCheck` 日誌 |
 | `HostMetrics` | Meter `SkiJobControl.Host`（jobs.dispatched/completed/lost、leases.reclaimed、job.duration、pool.size/active） |
+
+#### Host 健康檢查遙測 (每 10 秒)
+Host 會固定輸出 `HealthCheck` 日誌，以便快速判斷節點是否仍與 Console 維持可用的 gRPC session。
+
+輸出欄位包含：
+*   `SessionAlive`: 目前是否有存活中的 gRPC session。
+*   `SessionUptimeSec`: 本次 session 的存活秒數。
+*   `LastStatusSentSecAgo`: 距離上次成功回報 `NodeStatus` 的秒數。
+*   `LastCommandSecAgo`: 距離上次接收到控制命令的秒數（尚未收到時為 -1）。
+*   `LastGrpcErrorSecAgo`: 距離上次 gRPC 連線錯誤的秒數（尚未發生時為 -1）。
+*   `WorkerPool`: Worker 池目前進程數。
+*   `ActiveWorkers`: 非 Idle 狀態的 Worker 數。
+
+此遙測可用於：
+*   快速辨識「session 已斷線但進程仍在」的問題。
+*   觀察回報頻率是否異常（例如 `LastStatusSentSecAgo` 持續升高）。
+*   追蹤近期是否有 gRPC 波動（`LastGrpcErrorSecAgo`）。
 
 ### 2.3 SkiJobControl.Worker（工作行程）
 * `WorkerLoop`：讀 stdin 指令，一次執行一個任務（背景 Task，支援 `CancelJob`），以 `@ski:` JSON 行回報。

@@ -35,7 +35,19 @@
         <span id="enqueueMsg" class="node-sub"></span>
     </div>
 
+    <div id="mock">
+        <strong>產生模擬 Job</strong>
+        <label>筆數 <input id="mockCount" type="number" min="1" max="200" value="10" /></label>
+        <label>前綴 <input id="mockPrefix" type="text" maxlength="16" value="SIM" /></label>
+        <button id="mockBtn">產生模擬 Job</button>
+    </div>
+
     <div id="nodes" class="node-grid"></div>
+
+    <section class="log-panel">
+        <div class="log-title">系統事件 Log</div>
+        <div id="system-log" class="log-list"></div>
+    </section>
 </div>
 
 <script src="lib/signalr/signalr.min.js"></script>

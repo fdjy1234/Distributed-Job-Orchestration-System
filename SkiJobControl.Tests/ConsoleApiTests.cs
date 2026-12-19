@@ -93,6 +93,44 @@ public class ConsoleApiTests : IClassFixture<ConsoleApiFactory>
     }
 
     [Fact]
+    public async Task Jobs_Mock_EnqueuesBatchOfPendingJobs()
+    {
+        var client = Client();
+        var prefix = "M" + Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
+
+        var response = await client.PostAsJsonAsync("/api/jobs/mock", new { count = 3, prefix });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>(Json);
+        Assert.Equal(3, result.GetProperty("queued").GetInt32());
+        Assert.Equal("simulation", result.GetProperty("jobType").GetString());
+        var ids = result.GetProperty("jobIds").EnumerateArray().Select(e => e.GetString()!).ToList();
+        Assert.Equal(3, ids.Count);
+        Assert.All(ids, id => Assert.StartsWith(prefix + "_", id));
+
+        var job = await client.GetFromJsonAsync<JsonElement>($"/api/jobs/{ids[0]}", Json);
+        Assert.Equal("Pending", job.GetProperty("status").GetString());
+        Assert.Equal("simulation", job.GetProperty("jobType").GetString());
+    }
+
+    [Theory]
+    [InlineData(0, "SIM")]
+    [InlineData(201, "SIM")]
+    [InlineData(5, "bad prefix!")]
+    public async Task Jobs_Mock_RejectsInvalidRequests(int count, string prefix)
+    {
+        var response = await Client().PostAsJsonAsync("/api/jobs/mock", new { count, prefix });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Jobs_Mock_RequiresApiKey()
+    {
+        var response = await Client(apiKey: null).PostAsJsonAsync("/api/jobs/mock", new { count = 1 });
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
     public async Task Control_UnknownNode_Returns404()
     {
         var response = await Client().PostAsync("/api/control/nodes/no-such-node/pause", null);

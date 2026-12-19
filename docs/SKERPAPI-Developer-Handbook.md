@@ -2,6 +2,7 @@
 
 ## 1. 環境需求
 * .NET 11 SDK（所有專案以 `net11.0` 為目標）
+* Visual Studio 2026 或 VS Code（搭配 C# 擴充功能）
 * 選用：Docker Desktop（容器化執行 / 在受 Smart App Control 限制的 Windows 上跑測試）
 * 選用：Oracle 19c+（生產用 Repository）
 

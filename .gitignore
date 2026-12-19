@@ -480,3 +480,6 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+# Runtime job store used by start_system*.bat (created and seeded on first run)
+shared/

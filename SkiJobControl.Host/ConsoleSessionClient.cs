@@ -24,6 +24,12 @@ public sealed class ConsoleSessionClient
     private TimeSpan _lastCpuTime;
     private DateTime _lastCpuSampleUtc = DateTime.UtcNow;
 
+    // Session telemetry for the periodic HealthCheck log (ticks; 0 = never). Written by the session loops, read by HostService.
+    private long _sessionStartedTicks;
+    private long _lastStatusSentTicks;
+    private long _lastCommandTicks;
+    private long _lastErrorTicks;
+
     public ConsoleSessionClient(
         JobControlService.JobControlServiceClient client,
         IWorkerPool pool,
@@ -45,6 +51,16 @@ public sealed class ConsoleSessionClient
     /// <summary>Raised when the operator terminates a worker; the HostService marks the job as failed without retry.</summary>
     public event Action<int, string>? OperatorTerminatedWorker;
 
+    /// <summary>Point-in-time view of the Console session, logged by the Host every 10 seconds.</summary>
+    public SessionHealth GetHealth() => new(
+        ToTime(Interlocked.Read(ref _sessionStartedTicks)),
+        ToTime(Interlocked.Read(ref _lastStatusSentTicks)),
+        ToTime(Interlocked.Read(ref _lastCommandTicks)),
+        ToTime(Interlocked.Read(ref _lastErrorTicks)));
+
+    private static DateTime? ToTime(long ticks) => ticks == 0 ? null : new DateTime(ticks, DateTimeKind.Utc);
+    private static void Stamp(ref long field) => Interlocked.Exchange(ref field, DateTime.UtcNow.Ticks);
+
     public async Task RunAsync(CancellationToken stoppingToken)
     {
         var retryDelay = TimeSpan.FromSeconds(1);
@@ -57,11 +73,20 @@ public sealed class ConsoleSessionClient
             {
                 _logger.LogInformation("Connecting to Console at {Url} as {NodeId}...", _options.ConsoleUrl, _identity.NodeId);
                 using var call = _client.OpenSession(cancellationToken: sessionCts.Token);
+                Stamp(ref _sessionStartedTicks);
 
                 var sendTask = SendStatusLoopAsync(call.RequestStream, sessionCts.Token);
                 var receiveTask = ReceiveCommandsLoopAsync(call.ResponseStream, sessionCts.Token);
 
-                var finished = await Task.WhenAny(sendTask, receiveTask);
+                Task finished;
+                try
+                {
+                    finished = await Task.WhenAny(sendTask, receiveTask);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _sessionStartedTicks, 0);
+                }
                 sessionCts.Cancel();
                 try { await Task.WhenAll(sendTask, receiveTask); } catch { /* observed below */ }
 
@@ -75,10 +100,12 @@ public sealed class ConsoleSessionClient
             }
             catch (RpcException ex) when (ex.StatusCode == StatusCode.Unauthenticated)
             {
+                Stamp(ref _lastErrorTicks);
                 _logger.LogError("Console rejected our API key (Unauthenticated). Check Host:ApiKey.");
             }
             catch (Exception ex)
             {
+                Stamp(ref _lastErrorTicks);
                 _logger.LogError("gRPC connection error: {Message}", ex.Message);
             }
 
@@ -94,6 +121,7 @@ public sealed class ConsoleSessionClient
         while (!ct.IsCancellationRequested)
         {
             await stream.WriteAsync(BuildStatus(), ct);
+            Stamp(ref _lastStatusSentTicks);
             await Task.Delay(_options.StatusInterval, ct);
         }
     }
@@ -138,6 +166,7 @@ public sealed class ConsoleSessionClient
 
     public void HandleCommand(ControlCommand command)
     {
+        Stamp(ref _lastCommandTicks);
         _logger.LogInformation("Received command {CommandId} ({Type})", command.CommandId, command.PayloadCase);
         _metrics.CommandsReceived.Add(1, new KeyValuePair<string, object?>("type", command.PayloadCase.ToString()));
 
@@ -215,4 +244,10 @@ public sealed class ConsoleSessionClient
         }
         return bytes / 1024.0 / 1024.0;
     }
+}
+
+/// <param name="SessionStartedUtc">Start of the current session; <c>null</c> when not connected.</param>
+public sealed record SessionHealth(DateTime? SessionStartedUtc, DateTime? LastStatusSentUtc, DateTime? LastCommandUtc, DateTime? LastErrorUtc)
+{
+    public bool SessionAlive => SessionStartedUtc is not null;
 }

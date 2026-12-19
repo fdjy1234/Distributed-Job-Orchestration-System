@@ -1,5 +1,7 @@
 # SkiJobControl
 
+[![CI](https://github.com/fdjy1234/Distributed-Job-Orchestration-System/actions/workflows/ci.yml/badge.svg)](https://github.com/fdjy1234/Distributed-Job-Orchestration-System/actions/workflows/ci.yml)
+
 分散式工作任務控制系統：**Console**（gRPC / SignalR / REST / Web UI）監控並控制多台 **Host** 節點，Host 管理 **Worker** 子行程池並透過租約機制從共用 **Job Repository**（File / Oracle）取得任務。
 
 ```
@@ -21,15 +23,34 @@ cd SkiJobControl.Host    && dotnet run
 ```
 或建立 `.env`（`SKIJOB_API_KEY=<至少16字元>`）後 `docker compose up --build`。
 
+### 一鍵啟動（Windows Demo）
+```bat
+start_system.bat          :: Console + 1 個 Host
+start_system_2hosts.bat   :: Console + 2 個 Host（同機模擬多節點）
+```
+腳本會清理殘留行程、建置 solution、依序開啟 Console 與 Host，最後開啟 Web UI（`http://localhost:5249`）。
+以 Development 模式執行（啟用 Swagger、不需 API Key），Console 與所有 Host 共用 `shared\jobs_mock.json`（首次執行自動建立並放入範例任務）。
+
+在 Web UI 的「產生模擬 Job」輸入筆數與前綴即可批次加入任務（`POST /api/jobs/mock`），
+下方「系統事件 Log」會即時顯示節點連線、Worker 狀態變化、指令與任務佇列事件。
+
+### Host 健康檢查日誌
+Host 每 10 秒輸出一行 `HealthCheck`：
+* `SessionAlive` / `SessionUptimeSec`：gRPC session 是否存活、已持續秒數
+* `LastStatusSentSecAgo`：距上次回報 `NodeStatus` 的秒數
+* `LastCommandSecAgo` / `LastGrpcErrorSecAgo`：距上次收到指令 / 發生 gRPC 錯誤的秒數（未發生為 -1）
+* `WorkerPool` / `ActiveWorkers`：Worker 池大小 / 忙碌中的 Worker 數
+
 ## 主要特性
 * 任務租約 / 續租 / 過期回收、指數退避重試、優先序與排程時間
 * Worker 逾時偵測、合作式取消、崩潰自動補足
 * 節點 Pause / Resume / Drain / Scale、Worker Terminate
 * 共用 API Key 保護 REST、SignalR、gRPC；可選 TLS；生產環境強制 Key
 * 安全強化：嚴格 CSP 與安全標頭、`/api` 限流、輸入驗證 + ProblemDetails、稽核日誌、請求大小限制
-* `/health`、`/metrics`（Prometheus）、OpenTelemetry Meter、結構化日誌
+* `/health`、`/metrics`（Prometheus）、OpenTelemetry Meter、結構化日誌、Host 每 10 秒 `HealthCheck` 日誌
+* Web UI 系統事件 Log（SignalR `AppendSystemLog`）與批次產生模擬 Job
 * File（開發）與 Oracle（`SKIP LOCKED`）Repository
-* GitHub Actions CI（建置、測試、弱點掃描、Docker）＋ Dependabot
+* GitHub Actions CI（Windows + Ubuntu 建置與測試、弱點掃描、Docker）＋ Dependabot
 
 ## 文件
 * [架構說明書](docs/SKERPAPI-Architecture-Document.md)

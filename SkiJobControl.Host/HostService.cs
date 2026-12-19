@@ -64,7 +64,41 @@ public sealed class HostService : BackgroundService
             _dispatcher.RunAsync(stoppingToken),
             _maintenance.RunAsync(stoppingToken),
             _session.RunAsync(stoppingToken),
-            ProcessWorkQueueAsync(stoppingToken));
+            ProcessWorkQueueAsync(stoppingToken),
+            RunHealthCheckLoopAsync(stoppingToken));
+    }
+
+    private static readonly TimeSpan HealthCheckInterval = TimeSpan.FromSeconds(10);
+
+    private async Task RunHealthCheckLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                LogHealthCheck();
+                await Task.Delay(HealthCheckInterval, ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void LogHealthCheck()
+    {
+        var health = _session.GetHealth();
+        var pool = _processManager.GetPoolSnapshot();
+        var now = DateTime.UtcNow;
+        static double Ago(DateTime? t, DateTime now) => t is { } v ? Math.Round((now - v).TotalSeconds, 1) : -1;
+
+        _logger.LogInformation(
+            "HealthCheck | SessionAlive={SessionAlive} | SessionUptimeSec={SessionUptimeSec} | LastStatusSentSecAgo={LastStatusSentSecAgo} | LastCommandSecAgo={LastCommandSecAgo} | LastGrpcErrorSecAgo={LastGrpcErrorSecAgo} | WorkerPool={WorkerPool} | ActiveWorkers={ActiveWorkers}",
+            health.SessionAlive,
+            health.SessionStartedUtc is { } started ? Math.Round((now - started).TotalSeconds) : -1,
+            Ago(health.LastStatusSentUtc, now),
+            Ago(health.LastCommandUtc, now),
+            Ago(health.LastErrorUtc, now),
+            pool.Count,
+            pool.Count(w => w.IsBusy));
     }
 
     private void Enqueue(Func<CancellationToken, Task> work) => _work.Writer.TryWrite(work);

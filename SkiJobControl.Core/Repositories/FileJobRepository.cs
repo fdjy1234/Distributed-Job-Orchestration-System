@@ -36,6 +36,9 @@ public class FileJobRepository : IJobRepository
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(_filePath.ToUpperInvariant())))[..16];
         _mutexName = $"Local\\SkiJobControl_Jobs_{hash}";
 
+        // Lets several processes share a file in a folder that does not exist yet (e.g. start_system.bat's shared\).
+        if (Path.GetDirectoryName(_filePath) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
+
         EnsureFileExists(seedSampleJobs);
     }
 

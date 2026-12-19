@@ -15,12 +15,14 @@ public class ControlController : ControllerBase
     private readonly NodeSessionManager _sessionManager;
     private readonly ConsoleMetrics _metrics;
     private readonly AuditLogger _audit;
+    private readonly ISystemEventLog _events;
 
-    public ControlController(NodeSessionManager sessionManager, ConsoleMetrics metrics, AuditLogger audit)
+    public ControlController(NodeSessionManager sessionManager, ConsoleMetrics metrics, AuditLogger audit, ISystemEventLog events)
     {
         _sessionManager = sessionManager;
         _metrics = metrics;
         _audit = audit;
+        _events = events;
     }
 
     /// <summary>Latest status of every connected node.</summary>
@@ -80,6 +82,10 @@ public class ControlController : ControllerBase
             new KeyValuePair<string, object?>("type", command.PayloadCase.ToString()),
             new KeyValuePair<string, object?>("result", success ? "sent" : "node_not_found"));
         _audit.Record($"node.{command.PayloadCase}", nodeId, success ? "sent" : "node_not_found", command.ToString());
+        await _events.WriteAsync(
+            success ? SystemEventLevel.Info : SystemEventLevel.Warn,
+            success ? $"Command {command.PayloadCase} sent to {nodeId}" : $"Command {command.PayloadCase} failed: node {nodeId} not connected",
+            ct);
         return success
             ? Ok(new CommandAccepted(command.CommandId, nodeId, command.PayloadCase.ToString()))
             : Problem(statusCode: StatusCodes.Status404NotFound, title: "Node not found or session closed.");

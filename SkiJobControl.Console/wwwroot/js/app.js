@@ -49,7 +49,30 @@
         delete nodes[nodeId];
         renderNodes();
     });
-    connection.onreconnected(() => connection.invoke('SubscribeToAll'));
+    connection.on('AppendSystemLog', (e) => appendLog(e.level, e.message, e.timestamp));
+    connection.onreconnected(() => {
+        appendLog('info', 'SignalR 已重新連線。');
+        return connection.invoke('SubscribeToAll');
+    });
+    connection.onreconnecting(() => appendLog('warn', 'SignalR 連線中斷，重新連線中...'));
+
+    // System event log. Rows are built with textContent: messages carry node/job ids reported by Hosts.
+    const systemLog = document.getElementById('system-log');
+    const MAX_LOGS = 300;
+    function appendLog(level, message, timestamp) {
+        level = ['info', 'warn', 'error'].includes(String(level).toLowerCase()) ? String(level).toLowerCase() : 'info';
+        const time = document.createElement('span');
+        time.className = 'log-time';
+        time.textContent = `[${new Date(timestamp || Date.now()).toLocaleTimeString('zh-TW', { hour12: false })}]`;
+        const lvl = document.createElement('span');
+        lvl.className = 'log-level-' + level;
+        lvl.textContent = `[${level.toUpperCase()}]`;
+        const row = document.createElement('div');
+        row.className = 'log-item';
+        row.append(time, lvl, ' ' + String(message ?? ''));
+        systemLog.prepend(row);
+        while (systemLog.children.length > MAX_LOGS) systemLog.lastChild.remove();
+    }
 
     async function command(path, body, confirmMsg) {
         if (confirmMsg && !confirm(confirmMsg)) return;
@@ -96,6 +119,23 @@
             refreshStats();
         } catch (err) {
             msg.textContent = '失敗: ' + err.message;
+        }
+    });
+
+    document.getElementById('mockBtn').addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        try {
+            const r = await api('/api/jobs/mock', { method: 'POST', body: JSON.stringify({
+                count: parseInt(document.getElementById('mockCount').value || '10', 10),
+                prefix: document.getElementById('mockPrefix').value
+            })});
+            appendLog('info', `已加入 ${r.queued} 筆 Job，前綴 ${r.prefix}`);
+            refreshStats();
+        } catch (err) {
+            appendLog('error', '產生 Job 失敗: ' + err.message);
+        } finally {
+            btn.disabled = false;
         }
     });
 
@@ -199,10 +239,12 @@
     connection.start()
         .then(async () => {
             setBadge('SignalR 已連線', '');
+            appendLog('info', 'SignalR 連線成功。');
             await connection.invoke('SubscribeToAll');
         })
         .catch(err => {
             setBadge('連線失敗 (檢查 API Key)', 'badge-error');
+            appendLog('error', 'SignalR 連線失敗: ' + (err.message || err));
             console.error(err);
         });
 
