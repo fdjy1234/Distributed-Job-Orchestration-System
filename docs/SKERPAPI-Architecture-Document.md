@@ -1,67 +1,87 @@
 # SKERPAPI 系統架構說明書 (Architecture Document)
 
 ## 1. 系統概覽
-SKERPAPI (SkiJobControl) 是一個分散式工作任務控制系統，旨在管理分散在不同節點 (Node) 上的工作程序 (Worker)。系統採用的核心技術包括 ASP.NET Core, gRPC, SignalR 以及 .NET 8。
+SKERPAPI (SkiJobControl) 是一個分散式工作任務控制系統：中央 **Console** 監看並控制多台 **Host** 節點，每台 Host 管理一組 **Worker** 子行程並從共用的 **Job Repository** 取得任務執行。技術棧為 .NET 11、ASP.NET Core、gRPC、SignalR、OpenTelemetry。
 
-### 1.1 系統架構圖 (System Architecture)
+### 1.1 系統架構圖
 ```mermaid
 graph TB
-    subgraph "External / Frontend"
-        UI[Web UI / SignalR Client]
-        API_Caller[External API Caller]
+    subgraph "Clients"
+        UI[Web UI / SignalR]
+        API[REST Caller]
+        Prom[Prometheus]
     end
 
-    subgraph "SkiJobControl.Console (Central Server)"
-        Hub[NodeHub - SignalR]
-        Service[JobControlService - gRPC Server]
-        Ctrl[ControlController - Web API]
-        Session[NodeSessionManager]
+    subgraph "SkiJobControl.Console"
+        Auth[ApiKey Auth / gRPC Interceptor]
+        Hub[NodeHub - SignalR groups]
+        Svc[JobControlService - gRPC]
+        Ctrl[ControlController / JobsController]
+        Sess[NodeSessionManager]
+        Sweep[StaleSessionSweeper]
+        Health["/health  /metrics"]
     end
 
-    subgraph "SkiJobControl.Host (Node Agent)"
-        Client[HostService - gRPC Client]
+    subgraph "SkiJobControl.Host (每台工作機)"
+        SC[ConsoleSessionClient]
+        JD[JobDispatcher]
+        JM[JobMaintenance]
         WPM[WorkerProcessManager]
-        Repo[JobRepository]
+        State[NodeControlState]
     end
 
-    subgraph "SkiJobControl.Worker (Process)"
-        W1[Worker Instance 1]
-        W2[Worker Instance N]
+    subgraph "SkiJobControl.Worker (子行程)"
+        WL[WorkerLoop]
+        H[IJobHandler registry]
     end
+
+    Repo[(IJobRepository<br/>File / Oracle)]
 
     UI <-->|SignalR| Hub
-    API_Caller -->|HTTP POST| Ctrl
-    Ctrl -->|Invoke| Session
-    Session <-->|gRPC Stream| Client
-    Client <-->|gRPC Stream| Service
-    Service -->|Broadcast| Hub
-    Client -->|Manage| WPM
-    Client -->|Poll| Repo
-    WPM -->|stdin/stdout| W1
-    WPM -->|stdin/stdout| W2
+    API -->|REST + X-Api-Key| Ctrl
+    Prom -->|scrape| Health
+    Ctrl --> Sess
+    Sess <-->|gRPC bidi stream| SC
+    Svc --> Hub
+    SC --> State
+    JD --> State
+    JD -->|Dequeue w/ lease| Repo
+    JM -->|Renew / Reclaim| Repo
+    JD --> WPM
+    JM --> WPM
+    WPM <-->|"stdin/stdout JSON (@ski:)"| WL
+    WL --> H
+    WL -->|Complete / Fail| Repo
+    Ctrl -->|Enqueue / Query| Repo
 ```
 
-## 2. 核心組件說明
+## 2. 核心組件
 
-### 2.1 中央控制台 (SkiJobControl.Console)
-*   **角色**: 系統的核心大腦，負責協調所有節點。
-*   **技術棧**: ASP.NET Core Web API, gRPC Server, SignalR Hub.
-*   **主要功能**:
-    *   接收來自節點的即時狀態報告 (gRPC Bidirectional Stream)。
-    *   將節點狀態即時推送給前端 Web UI (SignalR)。
-    *   提供 REST API 供外部系統或 UI 下達控制指令 (如終止特定 Worker)。
-    *   管理節點連線會話 (`NodeSessionManager`)。
+### 2.1 SkiJobControl.Console（中央控制台）
+| 組件 | 職責 |
+|---|---|
+| `JobControlServiceImplementation` | gRPC `OpenSession` 雙向流；第一筆狀態綁定 NodeId，之後拒絕變更，記錄 peer 變化 |
+| `NodeSessionManager` | 節點會話表（peer、連線/最後回報時間、最新狀態），序列化寫入、過期清理 |
+| `StaleSessionSweeper` | 定期移除超過 `Console:StaleNodeTimeoutSeconds` 未回報的節點並廣播 `NodeDisconnected` |
+| `INodeStatusBroadcaster` | SignalR 廣播抽象；群組 `nodes:all`、`node:{id}` |
+| `ControlController` | `GET /api/control/nodes`, `GET nodes/{id}`, `POST terminate`, `POST nodes/{id}/pause|resume|drain|scale` |
+| `JobsController` | `GET /api/jobs/stats`, `GET /api/jobs?status&take`, `GET /api/jobs/{id}`, `POST /api/jobs`, `POST /api/jobs/{id}/retry` |
+| `Auth/*` | 共用 API Key：REST `X-Api-Key`、SignalR `access_token`（僅 `/hubs/*`）、gRPC metadata `x-api-key`；`SecurityStartupValidator` 於非 Development 強制 Key ≥16 字元 |
+| `Middleware/SecurityHeadersMiddleware` | CSP、`X-Frame-Options`、`nosniff`、`Referrer-Policy`、COOP、Permissions-Policy |
+| `AuditLogger` | 類別 `SkiJobControl.Audit`（EventId 9000）：記錄任務新增/重試、節點指令的操作者、IP、結果 |
+| `Telemetry/*` | Meter `SkiJobControl.Console`（skijob.console.nodes_connected、workers_active、status_updates、commands_sent）、`ClusterHealthCheck` |
+| Kestrel | `Console:HttpPort`(HTTP/1.1) + `Console:GrpcPort`(HTTP/2)；設定 `CertificatePath` 即啟用 TLS |
 
-### 2.2 節點代理 (SkiJobControl.Host)
-*   **角色**: 運行在各個工作機器上的代理程序。
-*   **技術棧**: .NET Worker Service, gRPC Client.
-*   **主要功能**:
-    *   連線至中央控制台並開啟雙向流會話。
-    *   監控本機系統資源 (CPU, RAM) 並定時回報。
-    *   管理本機 Worker 進程池 (`WorkerProcessManager`)。
-    *   從任務儲存庫 (`JobRepository`) 獲取待處理任務並分派給空閒 Worker。
-    *   執行來自控制台的遠端指令 (如 Kill Process)。
-    *   每 10 秒輸出健康檢查遙測，提供 session 存活與連線品質可觀測性。
+### 2.2 SkiJobControl.Host（節點代理）
+| 組件 | 職責 |
+|---|---|
+| `ConsoleSessionClient` | 維持 gRPC 會話（1s→30s 指數退避重連、HTTP/2 keepalive），每 `StatusIntervalMs` 回報 CPU/RAM（含 Worker）、Pool、Paused/Draining；處理 5 種指令 |
+| `JobDispatcher` | `AcceptsJobs` 時：預留閒置 Worker → `DequeueJobAsync(nodeId, lease)` → `AssignJob`；失敗則釋放並 `FailJobAsync` |
+| `JobMaintenance` | 每 `LeaseRenewIntervalSeconds`：殺掉超過 `JobTimeoutSeconds` 的 Worker、續租進行中任務（續租失敗即 `CancelJob`）、每 `ReclaimIntervalSeconds` 回收過期租約 |
+| `WorkerProcessManager` (`IWorkerPool`) | 行程池：啟動/補足/縮減、解析 Worker JSON 訊息、`KillWorker`、`KillTimedOutWorkers`、`Scale`；事件 `WorkerLostJob`、`JobCompleted` |
+| `NodeControlState` | Pause / Resume / Drain 旗標 |
+| `HostService` | 組合上述迴圈；以 Channel 佇列處理 Worker 事件（無 fire-and-forget）；每 10 秒輸出 `HealthCheck` 日誌 |
+| `HostMetrics` | Meter `SkiJobControl.Host`（jobs.dispatched/completed/lost、leases.reclaimed、job.duration、pool.size/active） |
 
 #### Host 健康檢查遙測 (每 10 秒)
 Host 會固定輸出 `HealthCheck` 日誌，以便快速判斷節點是否仍與 Console 維持可用的 gRPC session。
@@ -80,91 +100,110 @@ Host 會固定輸出 `HealthCheck` 日誌，以便快速判斷節點是否仍與
 *   觀察回報頻率是否異常（例如 `LastStatusSentSecAgo` 持續升高）。
 *   追蹤近期是否有 gRPC 波動（`LastGrpcErrorSecAgo`）。
 
-### 2.3 工作進程 (SkiJobControl.Worker)
-*   **角色**: 實際執行業務邏輯的獨立進程。
-*   **主要功能**:
-    *   由 Host 啟動與管理。
-    *   透過標準輸入輸出 (stdin/stdout) 與 Host 溝通狀態與指令。
+### 2.3 SkiJobControl.Worker（工作行程）
+* `WorkerLoop`：讀 stdin 指令，一次執行一個任務（背景 Task，支援 `CancelJob`），以 `@ski:` JSON 行回報。
+* `IJobHandler` / `JobHandlerRegistry`：依 `Job.JobType` 路由（不分大小寫），可設 fallback。內建 `NoopHandler`、`SimulatedWorkHandler`（payload `{durationMs, steps, fail}`）。
+* 完成/失敗由 Worker 直接寫回 Repository（`CompleteJobAsync` / `FailJobAsync`）。
 
-### 2.4 通訊協定 (SkiJobControl.Protos)
-*   **角色**: 定義 gRPC 服務契約。
-*   **服務定義**: `JobControlService`
-    *   `OpenSession`: 雙向流，用於狀態回報與指令下達。
+### 2.4 SkiJobControl.Core（共用）
+* `Job`：`JobId, JobType, Payload, Status, Priority, ScheduledAtUtc, WorkerId, LeaseExpireUtc, RetryCount, MaxRetries, LastError, UpdateTimeUtc`。
+* `JobStatus`：`Pending=0, Processing=1, Succeeded=2, Failed=9`。
+* `IJobRepository`：`DequeueJobAsync(workerId, lease)`、`RenewLeaseAsync`、`CompleteJobAsync`、`FailJobAsync`（回傳新狀態）、`ReclaimExpiredLeasesAsync`、`UpdateJobStatusAsync`、`GetJobByIdAsync`、`EnqueueJobAsync`、`ListJobsAsync`、`GetQueueStatsAsync`。
+* `JobRetryPolicy`：失敗時 `RetryCount < MaxRetries` → 回 Pending，`ScheduledAtUtc = now + min(5s·2^(n-1), 300s)`；否則 Failed。
+* 實作：`FileJobRepository`（跨行程 Mutex + JSON 檔，開發/測試用）、`OracleJobRepository`（`FOR UPDATE SKIP LOCKED`，schema 見 `docs/sql/jobs_oracle.sql`）。
+* `JobRepositoryFactory`：由 `Repository` 設定區段或環境變數 `SKIJOB_REPOSITORY_PROVIDER / SKIJOB_REPOSITORY_CONNECTION / SKIJOB_JOBS_FILE` 建立，Host 以相同環境變數傳給 Worker。
+* `Protocol/WorkerProtocol`：Host↔Worker 協定（見 3.4）。
 
-### 2.5 核心邏輯 (SkiJobControl.Core)
-*   **角色**: 共享的模型與邏輯。
-*   **組件**:
-    *   `JobRepository`: 任務排程與獲取邏輯。
-    *   `Models`: 系統通用的資料模型。
+### 2.5 SkiJobControl.Protos
+`JobControlService.OpenSession(stream NodeStatus) returns (stream ControlCommand)`
+* `NodeStatus`：node_id, cpu_usage, ram_usage_mb, workers[], paused, draining, pool_size, host_name, version。
+* `WorkerInfo`：process_id, current_job_id, status, job_started_at_unix_ms, progress。
+* `ControlCommand.payload`：`terminate_worker{process_id, job_id}`、`pause_node`、`resume_node`、`scale_pool{pool_size}`、`drain_node`。
 
-## 3. 通訊與資料流
+## 3. 流程
 
-### 3.1 狀態回報流程 (Status Reporting)
-1.  **Host** 定期 (2秒) 收集本機資源與 Worker 狀態。
-2.  **Host** 透過 gRPC `OpenSession` 串流發送 `NodeStatus` 給 **Console**。
-3.  **Console** 接收後，透過 `NodeHub` (SignalR) 將訊息廣播給所有訂閱的 Web 用戶。
-
-#### 循序圖：狀態回報
+### 3.1 任務生命週期
 ```mermaid
-sequenceDiagram
-    participant W as Worker Process
-    participant H as SkiJobControl.Host
-    participant C as SkiJobControl.Console
-    participant UI as Web UI (SignalR)
-
-    W->>H: stdout (Status/Job Update)
-    H->>H: Collect System Metrics (CPU/RAM)
-    H->>C: gRPC: Write NodeStatus to RequestStream
-    C->>C: NodeSessionManager: Process Status
-    C->>UI: SignalR: UpdateNodeStatus (Broadcast)
+stateDiagram-v2
+    [*] --> Pending: Enqueue
+    Pending --> Processing: Dequeue (lease, WorkerId=nodeId)
+    Processing --> Succeeded: Worker JobFinished
+    Processing --> Pending: Fail / crash / timeout / lease expired<br/>(RetryCount<MaxRetries, backoff)
+    Processing --> Failed: RetryCount>=MaxRetries<br/>或 操作者 Terminate
+    Failed --> Pending: POST /api/jobs/{id}/retry
+    Succeeded --> [*]
 ```
+* **操作者終止**（`terminate`）→ 永久 Failed（`UpdateJobStatusAsync`），不重試。
+* **Worker 當機 / 任務逾時 / 租約過期** → `FailJobAsync` 依 `JobRetryPolicy` 重排。
+* **租約續租失敗**（被其他 Host 回收）→ Host 向 Worker 送 `CancelJob`，避免重複執行。
 
-### 3.2 遠端控制流程 (Remote Control)
-1.  **Web UI/External** 呼叫 **Console** 的 REST API (`/api/control/terminate`)。
-2.  **Console** 透過 `NodeSessionManager` 尋找目標節點的 gRPC 會話。
-3.  **Console** 透過 gRPC 流發送 `ControlCommand` 給 **Host**。
-4.  **Host** 接收指令後，呼叫 `WorkerProcessManager` 終止指定的進程。
-
-#### 循序圖：遠端指令 (Terminate Worker)
+### 3.2 任務分派與維護
 ```mermaid
 sequenceDiagram
-    participant UI as Web UI / External
-    participant C as SkiJobControl.Console
-    participant H as SkiJobControl.Host
-    participant W as Worker Process
+    participant R as IJobRepository
+    participant D as JobDispatcher
+    participant M as JobMaintenance
+    participant P as WorkerProcessManager
+    participant W as Worker
 
-    UI->>C: HTTP POST /api/control/terminate
-    C->>C: NodeSessionManager: Get ResponseStream
-    C->>H: gRPC: Write ControlCommand (Terminate) to ResponseStream
-    H->>H: WorkerProcessManager: Kill(pid)
-    H->>W: Process.Kill()
-    W-->>H: Exited
-    H->>C: gRPC: Write NodeStatus (Update)
-    C->>UI: SignalR: UpdateNodeStatus
-```
-
-### 3.3 任務分派流程 (Job Dispatching)
-1.  **Host** 定期 (3秒) 檢查是否有空閒 Worker。
-2.  若有空閒，則向 **JobRepository** 請求任務。
-3.  獲取任務後，**Host** 透過 stdin 發送指令給 **Worker** 開始執行。
-
-#### 循序圖：任務分派
-```mermaid
-sequenceDiagram
-    participant R as JobRepository
-    participant H as SkiJobControl.Host
-    participant W as Worker Process
-
-    loop Every 3 seconds
-        H->>H: Check for Idle Worker
-        H->>R: DequeueJobAsync(nodeId)
-        R-->>H: Return Job (if any)
-        H->>W: stdin: START_JOB:jobId
-        W-->>H: stdout: JOB_STARTED:jobId
+    loop PollIntervalMs
+        D->>P: TryReserveIdleWorker()
+        D->>R: DequeueJobAsync(nodeId, Lease)
+        R-->>D: Job (Processing, LeaseExpireUtc)
+        D->>P: AssignJob(pid, jobId)
+        P->>W: @ski:{"type":"StartJob","jobId":..}
+        W-->>P: JobStarted / Progress(n) / JobFinished|JobFailed
+        W->>R: CompleteJobAsync / FailJobAsync
+    end
+    loop LeaseRenewIntervalSeconds
+        M->>P: KillTimedOutWorkers(JobTimeout)
+        M->>R: RenewLeaseAsync(jobId, nodeId, Lease)
+        alt renew = false
+            M->>P: CancelJob(pid, jobId)
+        end
+        M->>R: ReclaimExpiredLeasesAsync() (每 ReclaimIntervalSeconds)
     end
 ```
 
-## 4. 部署架構
-*   **Console** 部署在中心伺服器，需暴露 HTTP/1 (5249) 與 HTTP/2 (5250) 埠。
-*   **Host** 部署在多台工作伺服器，需能連線至 Console。
-*   **Worker** 必須與 Host 位於同一目錄或在 PATH 中。
+### 3.3 遠端控制
+```mermaid
+sequenceDiagram
+    participant UI as Web UI / REST
+    participant C as Console
+    participant H as Host
+    UI->>C: POST /api/control/nodes/{id}/scale {poolSize} (X-Api-Key)
+    C->>C: NodeSessionManager.SendCommandAsync
+    C->>H: gRPC ControlCommand{scale_pool}
+    H->>H: WorkerProcessManager.Scale(n)
+    H-->>C: NodeStatus (pool_size=n)
+    C-->>UI: SignalR UpdateNodeStatus (group nodes:all / node:{id})
+```
+
+### 3.4 Host ↔ Worker 協定
+每行一則訊息，前綴 `@ski:` 後接 camelCase JSON；無前綴的 stdout 視為一般日誌。
+* 指令（Host→Worker）：`{"type":"StartJob","jobId":"J1"}`、`{"type":"CancelJob","jobId":"J1"}`、`{"type":"Terminate"}`
+* 訊息（Worker→Host）：`Ready`、`JobStarted`、`Progress{progress}`、`JobFinished`、`JobFailed{error}`、`Exiting`
+
+## 4. 安全
+* 單一共用 API Key（`Security:ApiKey` / `Host:ApiKey`）保護 REST、SignalR、gRPC；比較使用 `FixedTimeEquals`；無效 Key 會以來源 IP 記錄警告。
+* 非 Development 環境未設定 Key（且未明確 `Security:AllowAnonymous=true`）或 Key < 16 字元時拒絕啟動；docker-compose 以 Production 執行並強制 `SKIJOB_API_KEY`。
+* Query string `access_token` 只接受於 `/hubs/*`（瀏覽器 WebSocket 無法帶標頭），避免 Key 出現在 REST 存取日誌。
+* `/api/*` 依來源 IP 固定視窗限流（`Security:RateLimitPerMinute`，429），限流在驗證之前以抵擋暴力猜測。
+* 輸入驗證：JobId / NodeId 限 `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`；JobType ≤64；Payload ≤64KB 且須為合法 JSON；Priority ±1000；MaxRetries 0–20。gRPC 非法 NodeId 回 `InvalidArgument`。錯誤一律為 RFC 7807 ProblemDetails。
+* 請求大小：Kestrel body 1MB、gRPC 訊息 1MB；關閉 `Server` 標頭；非 Development 啟用 HSTS。
+* Web UI：無 inline script/style，SignalR client 本地化於 `wwwroot/lib`，嚴格 CSP（`script-src 'self'`）；所有動態內容經 escape，事件以 `data-*` 委派，杜絕屬性注入 XSS。
+* 稽核：`SkiJobControl.Audit` 日誌類別可獨立導向 SIEM。
+* 設定 `Console:CertificatePath` 後兩個埠皆走 TLS；Host 的 `ConsoleUrl` 改為 `https://`。
+* gRPC 會話綁定首個 `NodeId`，重複 NodeId 連入會記錄原 peer 並取代。
+* 供應鏈：CI 執行 `dotnet list package --vulnerable --include-transitive`，Dependabot 每週更新。
+
+## 5. 可觀測性
+* `GET /health`（匿名）：含 `ClusterHealthCheck`（已連線節點數）。
+* `GET /metrics`（匿名）：Prometheus 格式，含 ASP.NET Core 與 `SkiJobControl.Console` Meter。Host 以 `SkiJobControl.Host` Meter 發佈，可用 OpenTelemetry Collector / dotnet-counters 擷取。
+* 全程 `ILogger` 結構化日誌。
+
+## 6. 部署
+* **Console**：中央伺服器，開放 `HttpPort`(5249) 與 `GrpcPort`(5250)。
+* **Host**：每台工作機一個，需連得到 Console gRPC 埠與同一 Repository。
+* **Worker**：與 Host 同目錄或由 `Host:WorkerPath`/`WorkerArguments` 指定（Docker 版以 `dotnet /app/worker/SkiJobControl.Worker.dll` 啟動）。
+* **Docker**：`docker compose up --build`；`docker compose up --scale host=3`。生產環境請改用 Oracle Repository（File Repository 僅適用單機共用磁碟）。

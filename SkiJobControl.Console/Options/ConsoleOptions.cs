@@ -1,0 +1,55 @@
+using System.ComponentModel.DataAnnotations;
+
+namespace SkiJobControl.Console.Options;
+
+/// <summary>Bound from the <c>Console</c> configuration section.</summary>
+public sealed class ConsoleOptions
+{
+    public const string SectionName = "Console";
+
+    /// <summary>HTTP/1.1 port for the Web UI, REST API and SignalR.</summary>
+    [Range(1, 65535)]
+    public int HttpPort { get; set; } = 5249;
+
+    /// <summary>HTTP/2 port for gRPC (h2c unless <see cref="CertificatePath"/> is set).</summary>
+    [Range(1, 65535)]
+    public int GrpcPort { get; set; } = 5250;
+
+    /// <summary>Optional PFX certificate; when set both endpoints use TLS.</summary>
+    public string? CertificatePath { get; set; }
+
+    public string? CertificatePassword { get; set; }
+
+    /// <summary>A node not heard from for this long is considered disconnected and removed.</summary>
+    [Range(5, 3600)]
+    public int StaleNodeTimeoutSeconds { get; set; } = 15;
+
+    public TimeSpan StaleNodeTimeout => TimeSpan.FromSeconds(StaleNodeTimeoutSeconds);
+}
+
+/// <summary>Bound from the <c>Security</c> configuration section.</summary>
+public sealed class SecurityOptions
+{
+    public const string SectionName = "Security";
+
+    /// <summary>
+    /// Shared secret required on REST (<c>X-Api-Key</c>), SignalR (<c>access_token</c>) and gRPC (<c>x-api-key</c>).
+    /// When empty, authentication is disabled (development only; a warning is logged).
+    /// </summary>
+    public string? ApiKey { get; set; }
+
+    public bool IsEnabled => !string.IsNullOrWhiteSpace(ApiKey);
+
+    /// <summary>
+    /// Outside the Development environment the Console refuses to start without <see cref="ApiKey"/>
+    /// unless this is explicitly set (e.g. behind an authenticating reverse proxy).
+    /// </summary>
+    public bool AllowAnonymous { get; set; }
+
+    /// <summary>Requests per minute per client IP for REST endpoints (0 disables rate limiting).</summary>
+    [Range(0, 100_000)]
+    public int RateLimitPerMinute { get; set; } = 300;
+
+    /// <summary>Minimum key length enforced when a key is configured.</summary>
+    public const int MinApiKeyLength = 16;
+}

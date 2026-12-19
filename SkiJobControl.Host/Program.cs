@@ -1,45 +1,67 @@
-using SkiJobControl.Host;
-using SkiJobControl.Protos;
+using Microsoft.Extensions.Options;
 using SkiJobControl.Core.Repositories;
-
-// This switch is required for gRPC over insecure HTTP in some .NET versions, 
-// though often not needed in .NET 6+ if configured correctly. 
-// Adding it for maximum compatibility in this environment.
-AppContext.SetSwitch("System.Net.Http.SocketsHttpHandler.Http2UnencryptedSupport", true);
+using SkiJobControl.Host;
+using SkiJobControl.Host.Grpc;
+using SkiJobControl.Host.Options;
+using SkiJobControl.Protos;
 
 var builder = Host.CreateApplicationBuilder(args);
 
-// Configuration
-string workerPath = builder.Configuration["WorkerPath"] ?? "SkiJobControl.Worker.exe";
-int minPoolSize = builder.Configuration.GetValue<int>("MinPoolSize", 2);
-string jobFilePath = builder.Configuration["JobFilePath"]
-    ?? Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "shared", "jobs_mock.json"));
-string consoleUrl = builder.Configuration["ConsoleUrl"] ?? "http://localhost:5250";
+builder.Services.AddOptions<SkiHostOptions>()
+    .Bind(builder.Configuration.GetSection(SkiHostOptions.SectionName))
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
 
-// Console gRPC endpoint must use the HTTP/2 port (default: 5250).
-if (Uri.TryCreate(consoleUrl, UriKind.Absolute, out var parsedConsoleUri) && parsedConsoleUri.Port == 5249)
+var repoOptions = builder.Configuration.GetSection(JobRepositoryOptions.SectionName).Get<JobRepositoryOptions>() ?? new JobRepositoryOptions();
+var jobRepository = JobRepositoryFactory.Create(repoOptions);
+builder.Services.AddSingleton(jobRepository);
+
+builder.Services.AddSingleton<NodeControlState>();
+builder.Services.AddSingleton<NodeIdentity>();
+builder.Services.AddSingleton(sp =>
 {
-    consoleUrl = $"{parsedConsoleUri.Scheme}://{parsedConsoleUri.Host}:5250";
-    Console.WriteLine("[Host] ConsoleUrl pointed to HTTP/1 port 5249. Auto-corrected to gRPC port 5250.");
-}
-
-Console.WriteLine($"[Host] Using Console gRPC endpoint: {consoleUrl}");
-Console.WriteLine($"[Host] Using shared job file: {jobFilePath}");
-
-builder.Services.AddSingleton<IJobRepository>(new FileJobRepository(jobFilePath));
-builder.Services.AddSingleton(new WorkerProcessManager(workerPath, minPoolSize, jobFilePath));
-
-builder.Services.AddGrpcClient<JobControlService.JobControlServiceClient>(o =>
-{
-    o.Address = new Uri(consoleUrl);
-})
-.ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
-{
-    EnableMultipleHttp2Connections = true,
-    UseProxy = false
+    var opts = sp.GetRequiredService<IOptions<SkiHostOptions>>().Value;
+    var launch = new WorkerLaunchOptions(
+        ResolveWorkerPath(opts.WorkerPath),
+        opts.WorkerArguments,
+        JobRepositoryFactory.ToEnvironment(repoOptions, jobRepository));
+    return new WorkerProcessManager(launch, opts.MinPoolSize, sp.GetRequiredService<ILogger<WorkerProcessManager>>());
 });
+builder.Services.AddSingleton<IWorkerPool>(sp => sp.GetRequiredService<WorkerProcessManager>());
+builder.Services.AddSingleton<HostMetrics>();
+builder.Services.AddSingleton<JobDispatcher>();
+builder.Services.AddSingleton<JobMaintenance>();
+builder.Services.AddSingleton<ConsoleSessionClient>();
+
+builder.Services.AddGrpcClient<JobControlService.JobControlServiceClient>((sp, o) =>
+    {
+        var opts = sp.GetRequiredService<IOptions<SkiHostOptions>>().Value;
+        o.Address = new Uri(opts.ConsoleUrl);
+    })
+    .AddInterceptor(sp => new ApiKeyInterceptor(sp.GetRequiredService<IOptions<SkiHostOptions>>().Value.ApiKey))
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+    {
+        // HTTP/2 keep-alive pings detect half-open connections (e.g. network drop) on the long-lived stream.
+        KeepAlivePingDelay = TimeSpan.FromSeconds(30),
+        KeepAlivePingTimeout = TimeSpan.FromSeconds(10),
+        KeepAlivePingPolicy = HttpKeepAlivePingPolicy.Always,
+        EnableMultipleHttp2Connections = true,
+        PooledConnectionIdleTimeout = Timeout.InfiniteTimeSpan
+    });
 
 builder.Services.AddHostedService<HostService>();
 
 var host = builder.Build();
 host.Run();
+
+static string ResolveWorkerPath(string workerPath)
+{
+    if (Path.IsPathRooted(workerPath) || !workerPath.Contains(Path.DirectorySeparatorChar) && !workerPath.Contains('.'))
+    {
+        return workerPath; // absolute, or a bare command like "dotnet" resolved via PATH
+    }
+    // Relative to current dir first (dotnet run), then relative to the app base directory
+    var fromCwd = Path.GetFullPath(workerPath);
+    return File.Exists(fromCwd) ? fromCwd : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, workerPath));
+}
+

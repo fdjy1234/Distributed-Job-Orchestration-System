@@ -1,284 +1,138 @@
-using Grpc.Core;
-using SkiJobControl.Protos;
+using System.Threading.Channels;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using SkiJobControl.Core.Models;
 using SkiJobControl.Core.Repositories;
 
 namespace SkiJobControl.Host;
 
-public class HostService : BackgroundService
+/// <summary>Composes the dispatcher, maintenance and Console session loops and reacts to worker events.</summary>
+public sealed class HostService : BackgroundService
 {
     private readonly ILogger<HostService> _logger;
     private readonly WorkerProcessManager _processManager;
     private readonly IJobRepository _jobRepository;
-    private readonly JobControlService.JobControlServiceClient _client;
-    private readonly string _nodeId;
-    private readonly object _healthStateLock = new();
-    private bool _isSessionAlive;
-    private DateTimeOffset? _sessionOpenedAt;
-    private DateTimeOffset? _lastStatusSentAt;
-    private DateTimeOffset? _lastCommandReceivedAt;
-    private DateTimeOffset? _lastGrpcErrorAt;
+    private readonly JobDispatcher _dispatcher;
+    private readonly JobMaintenance _maintenance;
+    private readonly ConsoleSessionClient _session;
+    private readonly HostMetrics _metrics;
 
-    public HostService(ILogger<HostService> logger, WorkerProcessManager processManager, IJobRepository jobRepository, JobControlService.JobControlServiceClient client)
+    // Worker events fire on process/IO threads; queue them so repository I/O is awaited and logged, not fire-and-forget.
+    private readonly Channel<Func<CancellationToken, Task>> _work = Channel.CreateUnbounded<Func<CancellationToken, Task>>();
+
+    public HostService(
+        ILogger<HostService> logger,
+        WorkerProcessManager processManager,
+        IJobRepository jobRepository,
+        JobDispatcher dispatcher,
+        JobMaintenance maintenance,
+        ConsoleSessionClient session,
+        HostMetrics metrics)
     {
         _logger = logger;
         _processManager = processManager;
         _jobRepository = jobRepository;
-        _client = client;
-        _nodeId = Environment.MachineName + "_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+        _dispatcher = dispatcher;
+        _maintenance = maintenance;
+        _session = session;
+        _metrics = metrics;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        _processManager.WorkerLostJob += lost => Enqueue(ct => HandleLostJobAsync(lost, ct));
+        _processManager.JobCompleted += result => Enqueue(_ =>
+        {
+            _metrics.JobsCompleted.Add(1, new KeyValuePair<string, object?>("result", result.Succeeded ? "success" : "failed"));
+            if (result.Succeeded)
+                _logger.LogInformation("Job {JobId} finished on worker {Pid}", result.JobId, result.ProcessId);
+            else
+                _logger.LogWarning("Job {JobId} failed on worker {Pid}: {Error}", result.JobId, result.ProcessId, result.Error);
+            return Task.CompletedTask;
+        });
+        _session.OperatorTerminatedWorker += (pid, jobId) => Enqueue(async ct =>
+        {
+            // Operator intent: fail permanently, do not retry.
+            await _jobRepository.UpdateJobStatusAsync(jobId, JobStatus.Failed, ct: ct);
+            _logger.LogWarning("Job {JobId} marked Failed (terminated by operator on worker {Pid})", jobId, pid);
+        });
+
         _processManager.Initialize();
 
-        var healthTask = RunHealthCheckLoopAsync(stoppingToken);
+        // Job polling is independent of the Console connection: jobs keep running if the Console is down.
+        await Task.WhenAll(
+            _dispatcher.RunAsync(stoppingToken),
+            _maintenance.RunAsync(stoppingToken),
+            _session.RunAsync(stoppingToken),
+            ProcessWorkQueueAsync(stoppingToken),
+            RunHealthCheckLoopAsync(stoppingToken));
+    }
 
+    private static readonly TimeSpan HealthCheckInterval = TimeSpan.FromSeconds(10);
+
+    private async Task RunHealthCheckLoopAsync(CancellationToken ct)
+    {
         try
         {
-            while (!stoppingToken.IsCancellationRequested)
+            while (!ct.IsCancellationRequested)
             {
-                try
-                {
-                    _logger.LogInformation("Connecting to Console...");
-                    using var call = _client.OpenSession(cancellationToken: stoppingToken);
-                    MarkSessionOpened();
-
-                    // Task to send status updates
-                    var sendTask = Task.Run(async () =>
-                    {
-                        try
-                        {
-                            while (!stoppingToken.IsCancellationRequested)
-                            {
-                                var pool = _processManager.GetPoolSnapshot();
-                                var status = new NodeStatus
-                                {
-                                    NodeId = _nodeId,
-                                    CpuUsage = GetCpuUsage(),
-                                    RamUsageMb = GetRamUsage(),
-                                    ActiveWorkers = pool.Count(w => w.Status != "Idle" && w.Status != "Exiting")
-                                };
-
-                                foreach (var w in pool)
-                                {
-                                    status.Workers.Add(new WorkerInfo
-                                    {
-                                        ProcessId = w.Process.Id,
-                                        JobId = w.CurrentJobId ?? "",
-                                        Status = w.Status
-                                    });
-                                }
-
-                                await call.RequestStream.WriteAsync(status);
-                                MarkStatusSent();
-                                await Task.Delay(2000, stoppingToken);
-                            }
-                        }
-                        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                        {
-                            // Ignore cancellation during shutdown.
-                        }
-                        catch (Exception ex)
-                        {
-                            MarkGrpcError();
-                            _logger.LogWarning("Send status error: {Message}", ex.Message);
-                        }
-                    }, stoppingToken);
-
-                    // Task to receive commands
-                    var receiveTask = Task.Run(async () =>
-                    {
-                        try
-                        {
-                            await foreach (var command in call.ResponseStream.ReadAllAsync(stoppingToken))
-                            {
-                                MarkCommandReceived();
-                                HandleCommand(command);
-                            }
-                        }
-                        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                        {
-                            // Ignore cancellation during shutdown.
-                        }
-                        catch (Exception ex)
-                        {
-                            MarkGrpcError();
-                            _logger.LogWarning("Receive command error: {Message}", ex.Message);
-                        }
-                    }, stoppingToken);
-
-                    // Task to poll for jobs
-                    var pollTask = Task.Run(async () =>
-                    {
-                        try
-                        {
-                            while (!stoppingToken.IsCancellationRequested)
-                            {
-                                var idleWorker = _processManager.GetPoolSnapshot().FirstOrDefault(w => w.Status == "Idle");
-                                if (idleWorker != null)
-                                {
-                                    var job = await _jobRepository.DequeueJobAsync(_nodeId);
-                                    if (job != null)
-                                    {
-                                        _logger.LogInformation("Assigned Job {JobId} to Worker {Pid}", job.JobId, idleWorker.Process.Id);
-                                        _processManager.SendCommand(idleWorker.Process.Id, $"START_JOB:{job.JobId}");
-                                    }
-                                }
-
-                                await Task.Delay(3000, stoppingToken);
-                            }
-                        }
-                        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                        {
-                            // Ignore cancellation during shutdown.
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger.LogWarning("Job polling error: {Message}", ex.Message);
-                        }
-                    }, stoppingToken);
-
-                    await Task.WhenAny(sendTask, receiveTask, pollTask);
-                    MarkSessionClosed();
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    MarkGrpcError();
-                    MarkSessionClosed();
-                    _logger.LogError(ex, "gRPC connection error. Retrying in 5s...");
-                    if (!stoppingToken.IsCancellationRequested)
-                    {
-                        await Task.Delay(5000, stoppingToken);
-                    }
-                }
+                LogHealthCheck();
+                await Task.Delay(HealthCheckInterval, ct);
             }
         }
-        finally
-        {
-            await healthTask;
-        }
+        catch (OperationCanceledException) { }
     }
 
-    private async Task RunHealthCheckLoopAsync(CancellationToken stoppingToken)
+    private void LogHealthCheck()
     {
-        while (!stoppingToken.IsCancellationRequested)
-        {
-            try
-            {
-                LogHealthSnapshot();
-                await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-        }
-    }
-
-    private void LogHealthSnapshot()
-    {
-        bool isSessionAlive;
-        DateTimeOffset? sessionOpenedAt;
-        DateTimeOffset? lastStatusSentAt;
-        DateTimeOffset? lastCommandReceivedAt;
-        DateTimeOffset? lastGrpcErrorAt;
-
-        lock (_healthStateLock)
-        {
-            isSessionAlive = _isSessionAlive;
-            sessionOpenedAt = _sessionOpenedAt;
-            lastStatusSentAt = _lastStatusSentAt;
-            lastCommandReceivedAt = _lastCommandReceivedAt;
-            lastGrpcErrorAt = _lastGrpcErrorAt;
-        }
-
-        var now = DateTimeOffset.UtcNow;
-        var sessionUptimeSec = sessionOpenedAt.HasValue ? Math.Round((now - sessionOpenedAt.Value).TotalSeconds, 1) : -1;
-        var lastStatusSentSecAgo = lastStatusSentAt.HasValue ? Math.Round((now - lastStatusSentAt.Value).TotalSeconds, 1) : -1;
-        var lastCommandReceivedSecAgo = lastCommandReceivedAt.HasValue ? Math.Round((now - lastCommandReceivedAt.Value).TotalSeconds, 1) : -1;
-        var lastGrpcErrorSecAgo = lastGrpcErrorAt.HasValue ? Math.Round((now - lastGrpcErrorAt.Value).TotalSeconds, 1) : -1;
-
+        var health = _session.GetHealth();
         var pool = _processManager.GetPoolSnapshot();
-        var activeWorkers = pool.Count(w => w.Status != "Idle" && w.Status != "Exiting");
+        var now = DateTime.UtcNow;
+        static double Ago(DateTime? t, DateTime now) => t is { } v ? Math.Round((now - v).TotalSeconds, 1) : -1;
 
         _logger.LogInformation(
             "HealthCheck | SessionAlive={SessionAlive} | SessionUptimeSec={SessionUptimeSec} | LastStatusSentSecAgo={LastStatusSentSecAgo} | LastCommandSecAgo={LastCommandSecAgo} | LastGrpcErrorSecAgo={LastGrpcErrorSecAgo} | WorkerPool={WorkerPool} | ActiveWorkers={ActiveWorkers}",
-            isSessionAlive,
-            sessionUptimeSec,
-            lastStatusSentSecAgo,
-            lastCommandReceivedSecAgo,
-            lastGrpcErrorSecAgo,
+            health.SessionAlive,
+            health.SessionStartedUtc is { } started ? Math.Round((now - started).TotalSeconds) : -1,
+            Ago(health.LastStatusSentUtc, now),
+            Ago(health.LastCommandUtc, now),
+            Ago(health.LastErrorUtc, now),
             pool.Count,
-            activeWorkers);
+            pool.Count(w => w.IsBusy));
     }
 
-    private void MarkSessionOpened()
+    private void Enqueue(Func<CancellationToken, Task> work) => _work.Writer.TryWrite(work);
+
+    private async Task ProcessWorkQueueAsync(CancellationToken ct)
     {
-        lock (_healthStateLock)
+        try
         {
-            _isSessionAlive = true;
-            _sessionOpenedAt = DateTimeOffset.UtcNow;
-            _lastStatusSentAt = null;
+            await foreach (var work in _work.Reader.ReadAllAsync(ct))
+            {
+                try { await work(ct); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+                catch (Exception ex) { _logger.LogError(ex, "Error handling worker event"); }
+            }
         }
+        catch (OperationCanceledException) { }
     }
 
-    private void MarkSessionClosed()
+    private async Task HandleLostJobAsync(WorkerLostJob lost, CancellationToken ct)
     {
-        lock (_healthStateLock)
+        _metrics.JobsLost.Add(1, new KeyValuePair<string, object?>("reason", lost.Reason.ToString()));
+
+        if (lost.Reason == WorkerLossReason.OperatorTerminated)
         {
-            _isSessionAlive = false;
-            _sessionOpenedAt = null;
+            // Handled by the OperatorTerminatedWorker event (permanent failure).
+            return;
         }
-    }
 
-    private void MarkStatusSent()
-    {
-        lock (_healthStateLock)
+        var error = lost.Reason switch
         {
-            _lastStatusSentAt = DateTimeOffset.UtcNow;
-        }
-    }
-
-    private void MarkCommandReceived()
-    {
-        lock (_healthStateLock)
-        {
-            _lastCommandReceivedAt = DateTimeOffset.UtcNow;
-        }
-    }
-
-    private void MarkGrpcError()
-    {
-        lock (_healthStateLock)
-        {
-            _lastGrpcErrorAt = DateTimeOffset.UtcNow;
-        }
-    }
-
-    private void HandleCommand(ControlCommand command)
-    {
-        _logger.LogInformation("Received command: {CommandId} ({Type})", command.CommandId, command.PayloadCase);
-        
-        switch (command.PayloadCase)
-        {
-            case ControlCommand.PayloadOneofCase.TerminateWorker:
-                _processManager.KillWorker(command.TerminateWorker.ProcessId);
-                break;
-        }
-    }
-
-    private double GetCpuUsage()
-    {
-        // Placeholder for real CPU metrics
-        return Random.Shared.NextDouble() * 100;
-    }
-
-    private double GetRamUsage()
-    {
-        return GC.GetGCMemoryInfo().HeapSizeBytes / 1024.0 / 1024.0;
+            WorkerLossReason.JobTimeout => "Job exceeded timeout and worker was killed",
+            _ => "Worker process exited unexpectedly"
+        };
+        var status = await _jobRepository.FailJobAsync(lost.JobId, error, ct);
+        _logger.LogWarning("Worker {Pid} lost job {JobId} ({Reason}); job is now {Status}.", lost.ProcessId, lost.JobId, lost.Reason, status);
     }
 }

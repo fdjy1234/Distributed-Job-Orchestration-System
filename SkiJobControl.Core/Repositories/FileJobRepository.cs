@@ -1,133 +1,256 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using SkiJobControl.Core.Models;
 
 namespace SkiJobControl.Core.Repositories;
 
+/// <summary>
+/// JSON-file based repository intended for development and tests. Host and Worker run in separate processes,
+/// so access is serialized with a named (cross-process) mutex instead of an in-process lock.
+/// </summary>
 public class FileJobRepository : IJobRepository
 {
+    /// <summary>Environment variable used to share the jobs file path between Host and Worker processes.</summary>
+    public const string JobsFileEnvVar = "SKIJOB_JOBS_FILE";
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() }
+    };
+
     private readonly string _filePath;
-    private static readonly object _fileLock = new();
-    private const string SharedFileEnv = "SKIJOBCONTROL_JOB_FILE_PATH";
+    private readonly string _mutexName;
+    private readonly TimeProvider _time;
 
-    public FileJobRepository(string filePath = "jobs_mock.json")
+    public FileJobRepository(string? filePath = null, TimeProvider? timeProvider = null, bool seedSampleJobs = true)
     {
-        var sharedPath = Environment.GetEnvironmentVariable(SharedFileEnv);
-        if (!string.IsNullOrWhiteSpace(sharedPath))
-        {
-            _filePath = Path.GetFullPath(sharedPath);
-        }
-        else if (Path.IsPathRooted(filePath))
-        {
-            _filePath = Path.GetFullPath(filePath);
-        }
-        else
-        {
-            _filePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, filePath);
-        }
+        _time = timeProvider ?? TimeProvider.System;
+        filePath ??= Environment.GetEnvironmentVariable(JobsFileEnvVar) ?? "jobs_mock.json";
+        _filePath = Path.IsPathRooted(filePath)
+            ? filePath
+            : Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, filePath));
 
-        var dir = Path.GetDirectoryName(_filePath);
-        if (!string.IsNullOrWhiteSpace(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(_filePath.ToUpperInvariant())))[..16];
+        _mutexName = $"Local\\SkiJobControl_Jobs_{hash}";
 
-        EnsureFileExists();
+        // Lets several processes share a file in a folder that does not exist yet (e.g. start_system.bat's shared\).
+        if (Path.GetDirectoryName(_filePath) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
+
+        EnsureFileExists(seedSampleJobs);
     }
 
-    private void EnsureFileExists()
+    public string FilePath => _filePath;
+
+    private DateTime NowUtc => _time.GetUtcNow().UtcDateTime;
+
+    private T WithLock<T>(Func<T> action)
     {
-        lock (_fileLock)
+        using var mutex = new Mutex(false, _mutexName);
+        bool acquired = false;
+        try
         {
-            if (!File.Exists(_filePath))
+            try
             {
-                var initialJobs = new List<Job>
-                {
-                    new Job { JobId = "JOB_001", Payload = "{\"type\":\"sync\", \"data\":\"user_records\"}", Status = 0, UpdateTime = DateTime.Now },
-                    new Job { JobId = "JOB_002", Payload = "{\"type\":\"report\", \"data\":\"monthly_sales\"}", Status = 0, UpdateTime = DateTime.Now },
-                    new Job { JobId = "JOB_003", Payload = "{\"type\":\"cleanup\", \"data\":\"temp_files\"}", Status = 0, UpdateTime = DateTime.Now },
-                    new Job { JobId = "JOB_004", Payload = "{\"type\":\"email\", \"data\":\"welcome_sequence\"}", Status = 0, UpdateTime = DateTime.Now },
-                    new Job { JobId = "JOB_005", Payload = "{\"type\":\"backup\", \"data\":\"db_logs\"}", Status = 0, UpdateTime = DateTime.Now }
-                };
-                File.WriteAllText(_filePath, JsonSerializer.Serialize(initialJobs, new JsonSerializerOptions { WriteIndented = true }));
+                acquired = mutex.WaitOne(TimeSpan.FromSeconds(10));
             }
+            catch (AbandonedMutexException)
+            {
+                acquired = true; // previous owner crashed; we now own it
+            }
+            if (!acquired) throw new TimeoutException($"Timed out waiting for lock on {_filePath}");
+            return action();
+        }
+        finally
+        {
+            if (acquired) mutex.ReleaseMutex();
         }
     }
 
+    private void EnsureFileExists(bool seed)
+    {
+        WithLock(() =>
+        {
+            if (File.Exists(_filePath)) return true;
+            var now = NowUtc;
+            var initialJobs = seed
+                ? new List<Job>
+                {
+                    new() { JobId = "JOB_001", JobType = "sync", Payload = "{\"data\":\"user_records\"}", UpdateTimeUtc = now },
+                    new() { JobId = "JOB_002", JobType = "report", Payload = "{\"data\":\"monthly_sales\"}", UpdateTimeUtc = now },
+                    new() { JobId = "JOB_003", JobType = "cleanup", Payload = "{\"data\":\"temp_files\"}", UpdateTimeUtc = now },
+                    new() { JobId = "JOB_004", JobType = "email", Payload = "{\"data\":\"welcome_sequence\"}", UpdateTimeUtc = now },
+                    new() { JobId = "JOB_005", JobType = "backup", Payload = "{\"data\":\"db_logs\"}", UpdateTimeUtc = now }
+                }
+                : new List<Job>();
+            SaveJobs(initialJobs);
+            return true;
+        });
+    }
+
+    // Must be called while holding the lock
     private List<Job> ReadJobs()
     {
-        lock (_fileLock)
-        {
-            var json = File.ReadAllText(_filePath);
-            return JsonSerializer.Deserialize<List<Job>>(json) ?? new List<Job>();
-        }
+        var json = File.ReadAllText(_filePath);
+        return JsonSerializer.Deserialize<List<Job>>(json, JsonOptions) ?? new List<Job>();
     }
 
+    // Must be called while holding the lock. Write to temp file then replace to avoid torn files.
     private void SaveJobs(List<Job> jobs)
     {
-        lock (_fileLock)
-        {
-            File.WriteAllText(_filePath, JsonSerializer.Serialize(jobs, new JsonSerializerOptions { WriteIndented = true }));
-        }
+        var tmp = _filePath + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(jobs, JsonOptions));
+        File.Move(tmp, _filePath, overwrite: true);
     }
 
-    public async Task<Job?> DequeueJobAsync(string workerId)
+    private Task<T> RunLocked<T>(Func<List<Job>, (T result, bool dirty)> body)
     {
-        // Simulate SKIP LOCKED with a simple lock and status check
-        lock (_fileLock)
+        return Task.FromResult(WithLock(() =>
         {
             var jobs = ReadJobs();
-            var job = jobs.FirstOrDefault(j => j.Status == 0);
-            if (job != null)
-            {
-                job.Status = 1;
-                job.WorkerId = workerId;
-                job.UpdateTime = DateTime.Now;
-                SaveJobs(jobs);
-                return job;
-            }
-            return null;
-        }
+            var (result, dirty) = body(jobs);
+            if (dirty) SaveJobs(jobs);
+            return result;
+        }));
     }
 
-    public async Task UpdateJobStatusAsync(string jobId, int status, string? workerId = null)
+    public Task<Job?> DequeueJobAsync(string workerId, TimeSpan leaseDuration, CancellationToken ct = default)
     {
-        lock (_fileLock)
+        return RunLocked<Job?>(jobs =>
         {
-            var jobs = ReadJobs();
+            var now = NowUtc;
+            var job = jobs
+                .Where(j => j.Status == JobStatus.Pending && j.IsDue(now))
+                .OrderByDescending(j => j.Priority)
+                .ThenBy(j => j.UpdateTimeUtc)
+                .FirstOrDefault();
+            if (job is null) return (null, false);
+
+            job.Status = JobStatus.Processing;
+            job.WorkerId = workerId;
+            job.LeaseExpireUtc = now + leaseDuration;
+            job.UpdateTimeUtc = now;
+            return (job, true);
+        });
+    }
+
+    public Task<bool> RenewLeaseAsync(string jobId, string workerId, TimeSpan leaseDuration, CancellationToken ct = default)
+    {
+        return RunLocked(jobs =>
+        {
             var job = jobs.FirstOrDefault(j => j.JobId == jobId);
-            if (job != null)
-            {
-                job.Status = status;
-                if (workerId != null) job.WorkerId = workerId;
-                job.UpdateTime = DateTime.Now;
-                SaveJobs(jobs);
-            }
-        }
+            if (job is null || job.Status != JobStatus.Processing || job.WorkerId != workerId) return (false, false);
+            job.LeaseExpireUtc = NowUtc + leaseDuration;
+            return (true, true);
+        });
     }
 
-    public async Task<Job?> GetJobByIdAsync(string jobId)
+    public Task CompleteJobAsync(string jobId, CancellationToken ct = default)
     {
-        lock (_fileLock)
+        return RunLocked(jobs =>
         {
-            var jobs = ReadJobs();
-            return jobs.FirstOrDefault(j => j.JobId == jobId);
-        }
+            var job = jobs.FirstOrDefault(j => j.JobId == jobId);
+            if (job is null) return (false, false);
+            job.Status = JobStatus.Succeeded;
+            job.LeaseExpireUtc = null;
+            job.LastError = null;
+            job.UpdateTimeUtc = NowUtc;
+            return (true, true);
+        });
     }
 
-    public async Task<int> EnqueueJobsAsync(IEnumerable<Job> jobs)
+    public Task<JobStatus> FailJobAsync(string jobId, string? error, CancellationToken ct = default)
     {
-        lock (_fileLock)
+        return RunLocked(jobs =>
         {
-            var currentJobs = ReadJobs();
-            var appendJobs = jobs.ToList();
-            if (appendJobs.Count == 0)
-            {
-                return 0;
-            }
+            var job = jobs.FirstOrDefault(j => j.JobId == jobId);
+            if (job is null) return (JobStatus.Failed, false);
+            return (JobRetryPolicy.ApplyFailure(job, error, NowUtc), true);
+        });
+    }
 
-            currentJobs.AddRange(appendJobs);
-            SaveJobs(currentJobs);
-            return appendJobs.Count;
-        }
+    public Task<int> ReclaimExpiredLeasesAsync(CancellationToken ct = default)
+    {
+        return RunLocked(jobs =>
+        {
+            var now = NowUtc;
+            int count = 0;
+            foreach (var job in jobs.Where(j => j.IsLeaseExpired(now)))
+            {
+                JobRetryPolicy.ApplyFailure(job, "Lease expired", now);
+                count++;
+            }
+            return (count, count > 0);
+        });
+    }
+
+    public Task UpdateJobStatusAsync(string jobId, JobStatus status, string? workerId = null, CancellationToken ct = default)
+    {
+        return RunLocked(jobs =>
+        {
+            var job = jobs.FirstOrDefault(j => j.JobId == jobId);
+            if (job is null) return (false, false);
+            job.Status = status;
+            if (workerId is not null) job.WorkerId = workerId;
+            if (status.IsTerminal()) job.LeaseExpireUtc = null;
+            job.UpdateTimeUtc = NowUtc;
+            return (true, true);
+        });
+    }
+
+    public Task<bool> RequeueFailedJobAsync(string jobId, CancellationToken ct = default)
+    {
+        return RunLocked(jobs =>
+        {
+            var job = jobs.FirstOrDefault(j => j.JobId == jobId);
+            if (job is not { Status: JobStatus.Failed }) return (false, false);
+            job.Status = JobStatus.Pending;
+            job.RetryCount = 0;
+            job.ScheduledAtUtc = null;
+            job.WorkerId = null;
+            job.LeaseExpireUtc = null;
+            job.UpdateTimeUtc = NowUtc;
+            return (true, true);
+        });
+    }
+
+    public Task<Job?> GetJobByIdAsync(string jobId, CancellationToken ct = default)
+    {
+        return RunLocked<Job?>(jobs => (jobs.FirstOrDefault(j => j.JobId == jobId), false));
+    }
+
+    public Task EnqueueJobAsync(Job job, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(job.JobId);
+        return RunLocked(jobs =>
+        {
+            if (jobs.Any(j => j.JobId == job.JobId)) throw new InvalidOperationException($"Job {job.JobId} already exists");
+            job.Status = JobStatus.Pending;
+            job.WorkerId = null;
+            job.LeaseExpireUtc = null;
+            job.UpdateTimeUtc = NowUtc;
+            jobs.Add(job);
+            return (true, true);
+        });
+    }
+
+    public Task<IReadOnlyList<Job>> ListJobsAsync(JobStatus? status = null, int take = 100, CancellationToken ct = default)
+    {
+        return RunLocked<IReadOnlyList<Job>>(jobs => (jobs
+            .Where(j => status is null || j.Status == status)
+            .OrderByDescending(j => j.UpdateTimeUtc)
+            .Take(Math.Clamp(take, 1, 1000))
+            .ToList(), false));
+    }
+
+    public Task<QueueStats> GetQueueStatsAsync(CancellationToken ct = default)
+    {
+        return RunLocked(jobs => (new QueueStats(
+            jobs.Count(j => j.Status == JobStatus.Pending),
+            jobs.Count(j => j.Status == JobStatus.Processing),
+            jobs.Count(j => j.Status == JobStatus.Succeeded),
+            jobs.Count(j => j.Status == JobStatus.Failed)), false));
     }
 }

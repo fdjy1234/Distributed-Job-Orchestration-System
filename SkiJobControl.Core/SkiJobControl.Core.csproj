@@ -9,7 +9,6 @@
   <ItemGroup>
     <PackageReference Include="Dapper" Version="2.1.72" />
     <PackageReference Include="Oracle.ManagedDataAccess.Core" Version="23.26.200" />
-    <!-- Override vulnerable transitive 8.0.1 from Oracle.ManagedDataAccess.Core -->
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="11.0.1" />
   </ItemGroup>
 

@@ -1,6 +1,13 @@
 @echo off
 SETLOCAL
 
+REM Local demo settings, inherited by every window started below:
+REM  - Development: Swagger on, and no API key required (Production refuses to start without Security:ApiKey).
+REM  - Console and all Hosts share one jobs file, so jobs queued in the Web UI reach every Host.
+set "ASPNETCORE_ENVIRONMENT=Development"
+set "DOTNET_ENVIRONMENT=Development"
+set "Repository__JobsFilePath=%~dp0shared\jobs_mock.json"
+
 echo ===============================================
 echo  SkiJobControl - 2 Hosts Simulation Startup
 echo ===============================================

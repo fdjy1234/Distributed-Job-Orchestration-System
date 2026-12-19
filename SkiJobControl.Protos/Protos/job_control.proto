@@ -12,25 +12,44 @@ service JobControlService {
 message NodeStatus {
   string node_id = 1;
   double cpu_usage = 2;
-  double ram_usage_mb = 3;
+  double ram_usage_mb = 3;          // Host process + all worker processes
   int32 active_workers = 4;
   repeated WorkerInfo workers = 5;
+  bool paused = 6;                  // Node is not taking new jobs (PauseNode)
+  bool draining = 7;                // Node finishes current jobs then stops accepting (DrainNode)
+  int32 pool_size = 8;              // Configured min pool size
+  string host_name = 9;
+  string version = 10;
 }
 
 message WorkerInfo {
   int32 process_id = 1;
   string job_id = 2;
-  string status = 3;
+  string status = 3;                // Idle | Assigned | Running | Exiting
+  int64 job_started_at_unix_ms = 4; // 0 when not running a job
+  int32 progress = 5;               // 0-100
 }
 
 message ControlCommand {
   string command_id = 1;
   oneof payload {
     TerminateWorkerRequest terminate_worker = 2;
+    PauseNodeRequest pause_node = 3;
+    ResumeNodeRequest resume_node = 4;
+    ScalePoolRequest scale_pool = 5;
+    DrainNodeRequest drain_node = 6;
   }
 }
 
 message TerminateWorkerRequest {
   int32 process_id = 1;
   string job_id = 2;
+}
+
+message PauseNodeRequest {}
+message ResumeNodeRequest {}
+message DrainNodeRequest {}
+
+message ScalePoolRequest {
+  int32 pool_size = 1;
 }

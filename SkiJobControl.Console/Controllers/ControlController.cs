@@ -1,118 +1,102 @@
+using System.ComponentModel.DataAnnotations;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.SignalR;
-using SkiJobControl.Console.Hubs;
 using SkiJobControl.Console.Services;
-using SkiJobControl.Core.Models;
-using SkiJobControl.Core.Repositories;
+using SkiJobControl.Console.Telemetry;
 using SkiJobControl.Protos;
 
 namespace SkiJobControl.Console.Controllers;
 
 [ApiController]
+[Authorize]
 [Route("api/control")]
 public class ControlController : ControllerBase
 {
     private readonly NodeSessionManager _sessionManager;
-    private readonly IJobRepository _jobRepository;
-    private readonly IHubContext<NodeHub> _hubContext;
-    private readonly ILogger<ControlController> _logger;
+    private readonly ConsoleMetrics _metrics;
+    private readonly AuditLogger _audit;
+    private readonly ISystemEventLog _events;
 
-    public ControlController(
-        NodeSessionManager sessionManager,
-        IJobRepository jobRepository,
-        IHubContext<NodeHub> hubContext,
-        ILogger<ControlController> logger)
+    public ControlController(NodeSessionManager sessionManager, ConsoleMetrics metrics, AuditLogger audit, ISystemEventLog events)
     {
         _sessionManager = sessionManager;
-        _jobRepository = jobRepository;
-        _hubContext = hubContext;
-        _logger = logger;
+        _metrics = metrics;
+        _audit = audit;
+        _events = events;
     }
+
+    /// <summary>Latest status of every connected node.</summary>
+    [HttpGet("nodes")]
+    public IActionResult GetNodes() => Ok(_sessionManager.GetNodeStatuses());
+
+    /// <summary>Session details (peer, connected/last-seen times) for a node.</summary>
+    [HttpGet("nodes/{nodeId}")]
+    public IActionResult GetNode(string nodeId)
+        => _sessionManager.TryGetNode(nodeId, out var info) ? Ok(info) : NotFound();
 
     [HttpPost("terminate")]
-    public async Task<IActionResult> TerminateWorker([FromBody] TerminateRequest request)
+    public Task<IActionResult> TerminateWorker([FromBody] TerminateRequest request, CancellationToken ct)
     {
-        var command = new ControlCommand
+        if (request.JobId is { Length: > 0 } && !Identifiers.IsValid(request.JobId))
         {
-            CommandId = Guid.NewGuid().ToString(),
-            TerminateWorker = new TerminateWorkerRequest
-            {
-                ProcessId = request.ProcessId,
-                JobId = request.JobId ?? ""
-            }
-        };
-
-        bool success = await _sessionManager.SendCommandAsync(request.NodeId, command);
-
-        var message = success
-            ? $"Terminate command sent: Node={request.NodeId}, PID={request.ProcessId}, Job={request.JobId ?? "N/A"}"
-            : $"Terminate command failed: Node={request.NodeId}, PID={request.ProcessId}";
-
-        _logger.LogInformation("{Message}", message);
-        await _hubContext.Clients.All.SendAsync("AppendSystemLog", new ConsoleLogEntry
+            return Task.FromResult<IActionResult>(ValidationProblem(detail: "JobId: " + Identifiers.ErrorMessage));
+        }
+        return SendAsync(request.NodeId, new ControlCommand
         {
-            Level = success ? "info" : "warn",
-            Message = message
-        });
-
-        return success ? Ok() : NotFound("Node not found or session closed.");
+            TerminateWorker = new TerminateWorkerRequest { ProcessId = request.ProcessId, JobId = request.JobId ?? "" }
+        }, ct);
     }
 
-    [HttpPost("mock-jobs")]
-    public async Task<IActionResult> CreateMockJobs([FromBody] CreateMockJobsRequest request)
+    /// <summary>Stop the node from taking new jobs; running jobs continue.</summary>
+    [HttpPost("nodes/{nodeId}/pause")]
+    public Task<IActionResult> Pause(string nodeId, CancellationToken ct)
+        => SendAsync(nodeId, new ControlCommand { PauseNode = new PauseNodeRequest() }, ct);
+
+    /// <summary>Clear pause/drain flags.</summary>
+    [HttpPost("nodes/{nodeId}/resume")]
+    public Task<IActionResult> Resume(string nodeId, CancellationToken ct)
+        => SendAsync(nodeId, new ControlCommand { ResumeNode = new ResumeNodeRequest() }, ct);
+
+    /// <summary>Finish running jobs, take no new ones (e.g. before maintenance).</summary>
+    [HttpPost("nodes/{nodeId}/drain")]
+    public Task<IActionResult> Drain(string nodeId, CancellationToken ct)
+        => SendAsync(nodeId, new ControlCommand { DrainNode = new DrainNodeRequest() }, ct);
+
+    /// <summary>Change the worker pool size of a node.</summary>
+    [HttpPost("nodes/{nodeId}/scale")]
+    public Task<IActionResult> Scale(string nodeId, [FromBody] ScaleRequest request, CancellationToken ct)
     {
-        int count = Math.Clamp(request.Count, 1, 200);
-        string prefix = string.IsNullOrWhiteSpace(request.Prefix) ? "SIM" : request.Prefix.Trim().ToUpperInvariant();
-        string jobType = string.IsNullOrWhiteSpace(request.JobType) ? "simulation" : request.JobType.Trim();
-
-        var now = DateTimeOffset.UtcNow;
-        var jobs = Enumerable.Range(1, count)
-            .Select(i => new Job
-            {
-                JobId = $"{prefix}_{now:yyyyMMddHHmmss}_{i:D3}",
-                Payload = $"{{\"type\":\"{jobType}\",\"batch\":\"{prefix}\",\"seq\":{i}}}",
-                Status = 0,
-                UpdateTime = DateTime.UtcNow
-            })
-            .ToList();
-
-        int queued = await _jobRepository.EnqueueJobsAsync(jobs);
-        var message = $"Mock jobs queued: {queued} (prefix={prefix}, type={jobType})";
-        _logger.LogInformation("{Message}", message);
-
-        await _hubContext.Clients.All.SendAsync("AppendSystemLog", new ConsoleLogEntry
+        if (request.PoolSize is < 1 or > 256)
         {
-            Level = "info",
-            Message = message
-        });
+            return Task.FromResult<IActionResult>(ValidationProblem(detail: "PoolSize must be between 1 and 256."));
+        }
+        return SendAsync(nodeId, new ControlCommand { ScalePool = new ScalePoolRequest { PoolSize = request.PoolSize } }, ct);
+    }
 
-        return Ok(new
-        {
-            queued,
-            prefix,
-            jobType,
-            jobIds = jobs.Select(j => j.JobId).ToArray()
-        });
+    private async Task<IActionResult> SendAsync(string nodeId, ControlCommand command, CancellationToken ct)
+    {
+        if (!Identifiers.IsValid(nodeId)) return NotFound();
+        command.CommandId = Guid.NewGuid().ToString();
+        bool success = await _sessionManager.SendCommandAsync(nodeId, command, ct);
+        _metrics.CommandsSent.Add(1,
+            new KeyValuePair<string, object?>("type", command.PayloadCase.ToString()),
+            new KeyValuePair<string, object?>("result", success ? "sent" : "node_not_found"));
+        _audit.Record($"node.{command.PayloadCase}", nodeId, success ? "sent" : "node_not_found", command.ToString());
+        await _events.WriteAsync(
+            success ? SystemEventLevel.Info : SystemEventLevel.Warn,
+            success ? $"Command {command.PayloadCase} sent to {nodeId}" : $"Command {command.PayloadCase} failed: node {nodeId} not connected",
+            ct);
+        return success
+            ? Ok(new CommandAccepted(command.CommandId, nodeId, command.PayloadCase.ToString()))
+            : Problem(statusCode: StatusCodes.Status404NotFound, title: "Node not found or session closed.");
     }
 }
 
-public class TerminateRequest
-{
-    public string NodeId { get; set; } = "";
-    public int ProcessId { get; set; }
-    public string? JobId { get; set; }
-}
+public sealed record TerminateRequest(
+    [Required, RegularExpression(Identifiers.Pattern, ErrorMessage = Identifiers.ErrorMessage)] string NodeId,
+    [Range(1, int.MaxValue)] int ProcessId,
+    string? JobId);
 
-public class CreateMockJobsRequest
-{
-    public int Count { get; set; } = 10;
-    public string? Prefix { get; set; } = "SIM";
-    public string? JobType { get; set; } = "simulation";
-}
+public sealed record ScaleRequest(int PoolSize);
 
-public class ConsoleLogEntry
-{
-    public string Level { get; set; } = "info";
-    public string Message { get; set; } = "";
-    public DateTimeOffset Timestamp { get; set; } = DateTimeOffset.Now;
-}
+public sealed record CommandAccepted(string CommandId, string NodeId, string Type);
