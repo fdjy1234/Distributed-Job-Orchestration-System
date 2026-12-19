@@ -66,7 +66,8 @@ graph TB
 |---|---|
 | `JobControlServiceImplementation` | gRPC `OpenSession` 雙向流；第一筆狀態綁定 NodeId，之後拒絕變更，記錄 peer 變化 |
 | `NodeSessionManager` | 節點會話表（peer、連線/最後回報時間、最新狀態），序列化寫入、過期清理 |
-| `StaleSessionSweeper` | 定期移除超過 `Console:StaleNodeTimeoutSeconds` 未回報的節點並廣播 `NodeDisconnected` |
+| `StaleSessionSweeper` | 定期移除超過 `Console:StaleNodeTimeoutSeconds` 未回報的節點，廣播 `NodeDisconnected` 並寫入系統事件 Log |
+| `WorkerStateTracker` | 記錄每個 Worker 最後回報的狀態，讓系統事件 Log 只寫入變化；節點斷線或逾時時清除 |
 | `INodeStatusBroadcaster` | SignalR 廣播抽象；群組 `nodes:all`、`node:{id}`；事件 `UpdateNodeStatus`、`NodeDisconnected` |
 | `ISystemEventLog` (`SignalRSystemEventLog`) | Web UI「系統事件 Log」：以 `AppendSystemLog {level, message, timestamp}` 推送給 `nodes:all` 群組（詳見 3.5）；推送失敗只記 Debug，不影響 gRPC 會話或 API |
 | `NodeHub` (`/hubs/node`) | `SubscribeToAll` / `SubscribeToNode(id)` 與對應的 Unsubscribe；需 API Key |
@@ -200,13 +201,14 @@ Console 將操作與叢集事件推送到 Web UI 下方的「系統事件 Log」
 | 來源 | 事件 | 等級 |
 |---|---|---|
 | `JobControlServiceImplementation` | `Node connected: {id}` / `Node disconnected: {id}`（gRPC 串流結束時） | info / warn |
-| `JobControlServiceImplementation` | `{node} Worker {pid} => {status} (Job: {id})`，僅在狀態或任務變化時寫入（以節點 + PID 去重） | info |
+| `JobControlServiceImplementation` | `{node} Worker {pid} => {status} (Job: {id})`，僅在狀態或任務變化時寫入（`WorkerStateTracker` 以節點 + PID 去重） | info |
+| `StaleSessionSweeper` | `Node timed out (no status for {n}s), removed: {id}`（串流仍開著但停止回報，例如 Host 當機或網路半斷） | warn |
 | `JobControlServiceImplementation` | `Session error on node {id}: ...` | error |
 | `ControlController` | `Command {Type} sent to {node}` / `Command {Type} failed: node {id} not connected` | info / warn |
 | `JobsController` | `Job queued: {id}`、`Mock jobs queued: {n} (prefix=..., type=...)` | info |
 
 Web UI 另會寫入本機事件（SignalR 連線成功/中斷/重連、產生 Job 結果）。
-`StaleSessionSweeper` 移除逾時節點時目前只廣播 `NodeDisconnected`（節點卡消失），不寫入事件 Log。
+節點斷線或逾時移除時會清除其 Worker 狀態，因此重新連線後會再次記錄各 Worker 的狀態。
 
 ## 4. 安全
 * 單一共用 API Key（`Security:ApiKey` / `Host:ApiKey`）保護 REST、SignalR、gRPC；比較使用 `FixedTimeEquals`；無效 Key 會以來源 IP 記錄警告。

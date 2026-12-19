@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Grpc.Core;
 using SkiJobControl.Console.Telemetry;
 using SkiJobControl.Protos;
@@ -9,23 +8,22 @@ public class JobControlServiceImplementation : JobControlService.JobControlServi
 {
     private readonly INodeStatusBroadcaster _broadcaster;
     private readonly ISystemEventLog _events;
+    private readonly WorkerStateTracker _workerStates;
     private readonly NodeSessionManager _sessionManager;
     private readonly ConsoleMetrics _metrics;
     private readonly ILogger<JobControlServiceImplementation> _logger;
 
-    // Last reported "status|jobId" per worker, so only changes are written to the event log.
-    // gRPC services are transient, so this must be static to survive across sessions.
-    private static readonly ConcurrentDictionary<string, string> WorkerStates = new();
-
     public JobControlServiceImplementation(
         INodeStatusBroadcaster broadcaster,
         ISystemEventLog events,
+        WorkerStateTracker workerStates,
         NodeSessionManager sessionManager,
         ConsoleMetrics metrics,
         ILogger<JobControlServiceImplementation> logger)
     {
         _broadcaster = broadcaster;
         _events = events;
+        _workerStates = workerStates;
         _sessionManager = sessionManager;
         _metrics = metrics;
         _logger = logger;
@@ -91,10 +89,7 @@ public class JobControlServiceImplementation : JobControlService.JobControlServi
             {
                 await _broadcaster.NodeDisconnectedAsync(nodeId);
                 await _events.WriteAsync(SystemEventLevel.Warn, $"Node disconnected: {nodeId}");
-                foreach (var key in WorkerStates.Keys.Where(k => k.StartsWith(nodeId + "|", StringComparison.Ordinal)))
-                {
-                    WorkerStates.TryRemove(key, out _);
-                }
+                _workerStates.Forget(nodeId);
             }
         }
     }
@@ -103,11 +98,8 @@ public class JobControlServiceImplementation : JobControlService.JobControlServi
     {
         foreach (var worker in status.Workers)
         {
-            var key = $"{status.NodeId}|{worker.ProcessId}";
-            var state = $"{worker.Status}|{worker.JobId}";
-            if (WorkerStates.TryGetValue(key, out var previous) && previous == state) continue;
+            if (!_workerStates.HasChanged(status.NodeId, worker.ProcessId, $"{worker.Status}|{worker.JobId}")) continue;
 
-            WorkerStates[key] = state;
             var job = string.IsNullOrEmpty(worker.JobId) ? "N/A" : worker.JobId;
             await _events.WriteAsync(SystemEventLevel.Info, $"{status.NodeId} Worker {worker.ProcessId} => {worker.Status} (Job: {job})", ct);
         }
