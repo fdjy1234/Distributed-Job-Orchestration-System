@@ -1,23 +1,25 @@
 using Grpc.Core;
-using Microsoft.AspNetCore.SignalR;
-using SkiJobControl.Console.Hubs;
+using SkiJobControl.Console.Telemetry;
 using SkiJobControl.Protos;
 
 namespace SkiJobControl.Console.Services;
 
 public class JobControlServiceImplementation : JobControlService.JobControlServiceBase
 {
-    private readonly IHubContext<NodeHub> _hubContext;
+    private readonly INodeStatusBroadcaster _broadcaster;
     private readonly NodeSessionManager _sessionManager;
+    private readonly ConsoleMetrics _metrics;
     private readonly ILogger<JobControlServiceImplementation> _logger;
 
     public JobControlServiceImplementation(
-        IHubContext<NodeHub> hubContext, 
+        INodeStatusBroadcaster broadcaster,
         NodeSessionManager sessionManager,
+        ConsoleMetrics metrics,
         ILogger<JobControlServiceImplementation> logger)
     {
-        _hubContext = hubContext;
+        _broadcaster = broadcaster;
         _sessionManager = sessionManager;
+        _metrics = metrics;
         _logger = logger;
     }
 
@@ -27,25 +29,46 @@ public class JobControlServiceImplementation : JobControlService.JobControlServi
 
         try
         {
-            await foreach (var status in requestStream.ReadAllAsync())
+            await foreach (var status in requestStream.ReadAllAsync(context.CancellationToken))
             {
-                if (nodeId == null)
+                if (string.IsNullOrWhiteSpace(status.NodeId)) continue;
+
+                if (nodeId is null)
                 {
+                    if (!Identifiers.IsValid(status.NodeId))
+                    {
+                        throw new RpcException(new Status(StatusCode.InvalidArgument, "NodeId: " + Identifiers.ErrorMessage));
+                    }
                     nodeId = status.NodeId;
-                    _sessionManager.Register(nodeId, responseStream);
-                    _logger.LogInformation("Node {NodeId} connected.", nodeId);
+                    var replacedPeer = _sessionManager.Register(nodeId, responseStream, context.Peer);
+                    if (replacedPeer is not null && replacedPeer != context.Peer)
+                    {
+                        // Legitimate on reconnect from a new port, but also what impersonation would look like.
+                        _logger.LogWarning("Node {NodeId} re-registered from {Peer}; previous session was from {OldPeer}.", nodeId, context.Peer, replacedPeer);
+                    }
+                    _logger.LogInformation("Node {NodeId} connected from {Peer}.", nodeId, context.Peer);
+                }
+                else if (status.NodeId != nodeId)
+                {
+                    // A stream is bound to the node id it first announced.
+                    _logger.LogWarning("Stream for {NodeId} sent a status for {Other}; ignoring.", nodeId, status.NodeId);
+                    continue;
                 }
 
-                // Broadcast status to SignalR
-                await _hubContext.Clients.All.SendAsync("UpdateNodeStatus", status);
-                
-                // Also broadcast to specific group if needed
-                await _hubContext.Clients.Group(status.NodeId).SendAsync("UpdateNodeStatus", status);
+                _sessionManager.UpdateStatus(nodeId, status);
+                _metrics.StatusUpdates.Add(1);
+                await _broadcaster.NodeStatusUpdatedAsync(status, context.CancellationToken);
             }
+            _logger.LogInformation("Node {NodeId} closed its stream.", nodeId);
         }
         catch (OperationCanceledException)
         {
             _logger.LogInformation("Node {NodeId} disconnected (cancelled).", nodeId);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.InvalidArgument)
+        {
+            _logger.LogWarning("Rejected session from {Peer}: {Detail}", context.Peer, ex.Status.Detail);
+            throw;
         }
         catch (Exception ex)
         {
@@ -53,9 +76,9 @@ public class JobControlServiceImplementation : JobControlService.JobControlServi
         }
         finally
         {
-            if (nodeId != null)
+            if (nodeId is not null && _sessionManager.Unregister(nodeId, responseStream))
             {
-                _sessionManager.Unregister(nodeId);
+                await _broadcaster.NodeDisconnectedAsync(nodeId);
             }
         }
     }

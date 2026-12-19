@@ -1,0 +1,26 @@
+{
+  "Console": {
+    "HttpPort": 5249,
+    "GrpcPort": 5250,
+    "CertificatePath": null,
+    "CertificatePassword": null,
+    "StaleNodeTimeoutSeconds": 15
+  },
+  "Security": {
+    "ApiKey": "change-me-to-a-long-random-secret",
+    "AllowAnonymous": false,
+    "RateLimitPerMinute": 300
+  },
+  "Repository": {
+    "Provider": "File",
+    "JobsFilePath": "jobs.json",
+    "ConnectionString": null
+  },
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.AspNetCore": "Warning",
+      "SkiJobControl.Audit": "Information"
+    }
+  }
+}

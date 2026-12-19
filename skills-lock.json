@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "skills": {
+    "dotnet-upgrade": {
+      "source": "github/awesome-copilot",
+      "commit": "93fc8b9ee3ef56b9b5e7261e6ce92d314cb2c1cf",
+      "sourceType": "github",
+      "skillPath": "skills/dotnet-upgrade/SKILL.md",
+      "computedHash": "750f8bf775744aeb5ac1a147f85b74ce8abf901216bf068724a4d30b22379021"
+    }
+  }
+}

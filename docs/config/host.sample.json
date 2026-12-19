@@ -1,0 +1,26 @@
+{
+  "Host": {
+    "WorkerPath": "SkiJobControl.Worker.exe",
+    "WorkerArguments": null,
+    "MinPoolSize": 2,
+    "ConsoleUrl": "http://localhost:5250",
+    "ApiKey": "change-me-to-a-long-random-secret",
+    "NodeId": null,
+    "JobTimeoutSeconds": 300,
+    "LeaseSeconds": 60,
+    "LeaseRenewIntervalSeconds": 20,
+    "ReclaimIntervalSeconds": 30,
+    "PollIntervalMs": 3000,
+    "StatusIntervalMs": 2000
+  },
+  "Repository": {
+    "Provider": "File",
+    "JobsFilePath": "jobs.json",
+    "ConnectionString": null
+  },
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information"
+    }
+  }
+}

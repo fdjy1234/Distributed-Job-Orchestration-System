@@ -1,0 +1,255 @@
+using System.Data;
+using Dapper;
+using Oracle.ManagedDataAccess.Client;
+using SkiJobControl.Core.Models;
+
+namespace SkiJobControl.Core.Repositories;
+
+/// <summary>
+/// Oracle implementation using <c>FOR UPDATE SKIP LOCKED</c> for contention-free dequeue.
+/// Expected schema: see <c>docs/sql/jobs_oracle.sql</c>.
+/// </summary>
+public class OracleJobRepository : IJobRepository
+{
+    private const string SelectColumns = @"
+        job_id AS JobId, job_type AS JobType, payload AS Payload, status AS Status, priority AS Priority,
+        scheduled_at AS ScheduledAtUtc, worker_id AS WorkerId, lease_expire AS LeaseExpireUtc,
+        retry_count AS RetryCount, max_retries AS MaxRetries, last_error AS LastError, update_time AS UpdateTimeUtc";
+
+    private readonly string _connectionString;
+
+    public OracleJobRepository(string connectionString)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
+        _connectionString = connectionString;
+    }
+
+    private async Task<OracleConnection> OpenAsync(CancellationToken ct)
+    {
+        var connection = new OracleConnection(_connectionString);
+        await connection.OpenAsync(ct);
+        return connection;
+    }
+
+    public async Task<Job?> DequeueJobAsync(string workerId, TimeSpan leaseDuration, CancellationToken ct = default)
+    {
+        using var connection = await OpenAsync(ct);
+        using var transaction = connection.BeginTransaction(IsolationLevel.ReadCommitted);
+        try
+        {
+            // NOTE: Do not use ROWNUM / FETCH FIRST here - Oracle applies them before SKIP LOCKED,
+            // so if the first candidate row is locked the query returns nothing.
+            // With SKIP LOCKED, rows are locked as they are fetched, so we read only one row.
+            var sql = $@"
+                SELECT {SelectColumns}
+                FROM jobs
+                WHERE status = :pending
+                  AND (scheduled_at IS NULL OR scheduled_at <= SYS_EXTRACT_UTC(SYSTIMESTAMP))
+                ORDER BY priority DESC, update_time
+                FOR UPDATE SKIP LOCKED";
+
+            Job? job = null;
+            using (var reader = await connection.ExecuteReaderAsync(
+                       new CommandDefinition(sql, new { pending = (int)JobStatus.Pending }, transaction, cancellationToken: ct)))
+            {
+                var parser = reader.GetRowParser<Job>();
+                if (await reader.ReadAsync(ct)) job = parser(reader);
+            }
+
+            if (job is not null)
+            {
+                var leaseExpire = DateTime.UtcNow + leaseDuration;
+                const string updateSql = @"
+                    UPDATE jobs
+                    SET status = :processing, worker_id = :workerId, lease_expire = :leaseExpire,
+                        update_time = SYS_EXTRACT_UTC(SYSTIMESTAMP)
+                    WHERE job_id = :jobId";
+                await connection.ExecuteAsync(new CommandDefinition(updateSql,
+                    new { processing = (int)JobStatus.Processing, workerId, leaseExpire, jobId = job.JobId },
+                    transaction, cancellationToken: ct));
+
+                job.Status = JobStatus.Processing;
+                job.WorkerId = workerId;
+                job.LeaseExpireUtc = leaseExpire;
+            }
+
+            await transaction.CommitAsync(ct);
+            return job;
+        }
+        catch
+        {
+            await transaction.RollbackAsync(ct);
+            throw;
+        }
+    }
+
+    public async Task<bool> RenewLeaseAsync(string jobId, string workerId, TimeSpan leaseDuration, CancellationToken ct = default)
+    {
+        using var connection = await OpenAsync(ct);
+        const string sql = @"
+            UPDATE jobs SET lease_expire = :leaseExpire
+            WHERE job_id = :jobId AND worker_id = :workerId AND status = :processing";
+        var rows = await connection.ExecuteAsync(new CommandDefinition(sql,
+            new { leaseExpire = DateTime.UtcNow + leaseDuration, jobId, workerId, processing = (int)JobStatus.Processing },
+            cancellationToken: ct));
+        return rows > 0;
+    }
+
+    public async Task CompleteJobAsync(string jobId, CancellationToken ct = default)
+    {
+        using var connection = await OpenAsync(ct);
+        const string sql = @"
+            UPDATE jobs SET status = :succeeded, lease_expire = NULL, last_error = NULL,
+                            update_time = SYS_EXTRACT_UTC(SYSTIMESTAMP)
+            WHERE job_id = :jobId";
+        await connection.ExecuteAsync(new CommandDefinition(sql, new { succeeded = (int)JobStatus.Succeeded, jobId }, cancellationToken: ct));
+    }
+
+    public async Task<JobStatus> FailJobAsync(string jobId, string? error, CancellationToken ct = default)
+    {
+        using var connection = await OpenAsync(ct);
+        using var transaction = connection.BeginTransaction(IsolationLevel.ReadCommitted);
+        try
+        {
+            var job = await connection.QueryFirstOrDefaultAsync<Job>(new CommandDefinition(
+                $"SELECT {SelectColumns} FROM jobs WHERE job_id = :jobId FOR UPDATE", new { jobId }, transaction, cancellationToken: ct));
+            if (job is null)
+            {
+                await transaction.RollbackAsync(ct);
+                return JobStatus.Failed;
+            }
+
+            var status = JobRetryPolicy.ApplyFailure(job, error, DateTime.UtcNow);
+            await connection.ExecuteAsync(new CommandDefinition(UpdateFromJobSql, ToUpdateParams(job), transaction, cancellationToken: ct));
+            await transaction.CommitAsync(ct);
+            return status;
+        }
+        catch
+        {
+            await transaction.RollbackAsync(ct);
+            throw;
+        }
+    }
+
+    public async Task<int> ReclaimExpiredLeasesAsync(CancellationToken ct = default)
+    {
+        using var connection = await OpenAsync(ct);
+        using var transaction = connection.BeginTransaction(IsolationLevel.ReadCommitted);
+        try
+        {
+            var expired = (await connection.QueryAsync<Job>(new CommandDefinition($@"
+                SELECT {SelectColumns} FROM jobs
+                WHERE status = :processing AND lease_expire IS NOT NULL AND lease_expire <= SYS_EXTRACT_UTC(SYSTIMESTAMP)
+                FOR UPDATE SKIP LOCKED", new { processing = (int)JobStatus.Processing }, transaction, cancellationToken: ct))).ToList();
+
+            var now = DateTime.UtcNow;
+            foreach (var job in expired)
+            {
+                JobRetryPolicy.ApplyFailure(job, "Lease expired", now);
+                await connection.ExecuteAsync(new CommandDefinition(UpdateFromJobSql, ToUpdateParams(job), transaction, cancellationToken: ct));
+            }
+            await transaction.CommitAsync(ct);
+            return expired.Count;
+        }
+        catch
+        {
+            await transaction.RollbackAsync(ct);
+            throw;
+        }
+    }
+
+    public async Task UpdateJobStatusAsync(string jobId, JobStatus status, string? workerId = null, CancellationToken ct = default)
+    {
+        using var connection = await OpenAsync(ct);
+        const string sql = @"
+            UPDATE jobs
+            SET status = :status,
+                worker_id = COALESCE(:workerId, worker_id),
+                lease_expire = CASE WHEN :status IN (2, 9) THEN NULL ELSE lease_expire END,
+                update_time = SYS_EXTRACT_UTC(SYSTIMESTAMP)
+            WHERE job_id = :jobId";
+        await connection.ExecuteAsync(new CommandDefinition(sql, new { status = (int)status, workerId, jobId }, cancellationToken: ct));
+    }
+
+    public async Task<bool> RequeueFailedJobAsync(string jobId, CancellationToken ct = default)
+    {
+        using var connection = await OpenAsync(ct);
+        const string sql = @"
+            UPDATE jobs
+            SET status = 0, retry_count = 0, scheduled_at = NULL, worker_id = NULL, lease_expire = NULL,
+                update_time = SYS_EXTRACT_UTC(SYSTIMESTAMP)
+            WHERE job_id = :jobId AND status = 9";
+        return await connection.ExecuteAsync(new CommandDefinition(sql, new { jobId }, cancellationToken: ct)) == 1;
+    }
+
+    public async Task<Job?> GetJobByIdAsync(string jobId, CancellationToken ct = default)
+    {
+        using var connection = await OpenAsync(ct);
+        return await connection.QueryFirstOrDefaultAsync<Job>(new CommandDefinition(
+            $"SELECT {SelectColumns} FROM jobs WHERE job_id = :jobId", new { jobId }, cancellationToken: ct));
+    }
+
+    public async Task EnqueueJobAsync(Job job, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(job.JobId);
+        using var connection = await OpenAsync(ct);
+        const string sql = @"
+            INSERT INTO jobs (job_id, job_type, payload, status, priority, scheduled_at, retry_count, max_retries, update_time)
+            VALUES (:JobId, :JobType, :Payload, :Status, :Priority, :ScheduledAtUtc, 0, :MaxRetries, SYS_EXTRACT_UTC(SYSTIMESTAMP))";
+        try
+        {
+            await connection.ExecuteAsync(new CommandDefinition(sql, new
+            {
+                job.JobId, job.JobType, job.Payload, Status = (int)JobStatus.Pending, job.Priority, job.ScheduledAtUtc, job.MaxRetries
+            }, cancellationToken: ct));
+        }
+        catch (OracleException ex) when (ex.Number == 1) // ORA-00001 unique constraint
+        {
+            throw new InvalidOperationException($"Job {job.JobId} already exists", ex);
+        }
+    }
+
+    public async Task<IReadOnlyList<Job>> ListJobsAsync(JobStatus? status = null, int take = 100, CancellationToken ct = default)
+    {
+        using var connection = await OpenAsync(ct);
+        var sql = $@"
+            SELECT {SelectColumns} FROM jobs
+            WHERE (:status IS NULL OR status = :status)
+            ORDER BY update_time DESC
+            FETCH FIRST :take ROWS ONLY";
+        var rows = await connection.QueryAsync<Job>(new CommandDefinition(sql,
+            new { status = status.HasValue ? (int?)status.Value : null, take = Math.Clamp(take, 1, 1000) }, cancellationToken: ct));
+        return rows.ToList();
+    }
+
+    public async Task<QueueStats> GetQueueStatsAsync(CancellationToken ct = default)
+    {
+        using var connection = await OpenAsync(ct);
+        var rows = await connection.QueryAsync<(int Status, int Count)>(new CommandDefinition(
+            "SELECT status, COUNT(*) FROM jobs GROUP BY status", cancellationToken: ct));
+        var map = rows.ToDictionary(r => (JobStatus)r.Status, r => r.Count);
+        return new QueueStats(
+            map.GetValueOrDefault(JobStatus.Pending),
+            map.GetValueOrDefault(JobStatus.Processing),
+            map.GetValueOrDefault(JobStatus.Succeeded),
+            map.GetValueOrDefault(JobStatus.Failed));
+    }
+
+    private const string UpdateFromJobSql = @"
+        UPDATE jobs
+        SET status = :Status, worker_id = :WorkerId, lease_expire = :LeaseExpireUtc, retry_count = :RetryCount,
+            scheduled_at = :ScheduledAtUtc, last_error = :LastError, update_time = :UpdateTimeUtc
+        WHERE job_id = :JobId";
+
+    private static object ToUpdateParams(Job job) => new
+    {
+        Status = (int)job.Status,
+        job.WorkerId,
+        job.LeaseExpireUtc,
+        job.RetryCount,
+        job.ScheduledAtUtc,
+        job.LastError,
+        job.UpdateTimeUtc,
+        job.JobId
+    };
+}
