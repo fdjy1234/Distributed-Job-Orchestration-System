@@ -1,7 +1,7 @@
 # SKERPAPI 開發人員手冊 (Developer Handbook)
 
 ## 1. 系統環境要求
-*   .NET 10.0 SDK
+*   .NET 11.0 SDK
 *   Visual Studio 2026 或 VS Code (搭配 C# 擴充功能)
 *   支援 gRPC 的開發環境 (Windows/Linux/macOS)
 
