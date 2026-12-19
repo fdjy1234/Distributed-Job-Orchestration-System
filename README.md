@@ -1,6 +1,6 @@
 # SkiJobControl / Distributed Job Orchestration System
 
-SkiJobControl 是一個以 .NET 8 建置的分散式工作任務控制系統，透過 **Console**、**Host**、**Worker** 三層協作，完成節點狀態回報、任務派發與遠端控制。
+SkiJobControl 是一個以 .NET 10 建置的分散式工作任務控制系統，透過 **Console**、**Host**、**Worker** 三層協作，完成節點狀態回報、任務派發與遠端控制。
 
 ## 架構圖
 
