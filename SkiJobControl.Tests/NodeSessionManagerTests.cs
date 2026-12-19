@@ -117,6 +117,39 @@ public class NodeSessionManagerTests
         Assert.Equal(["fresh"], manager.GetActiveNodes());
     }
 
+    [Fact]
+    public void RemoveStaleNodes_ClosesOnlyTheStaleSessionsStream()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var manager = new NodeSessionManager(time);
+        var writer = new Mock<IServerStreamWriter<ControlCommand>>().Object;
+        using var staleCloser = new CancellationTokenSource();
+        using var freshCloser = new CancellationTokenSource();
+        manager.Register("stale", writer, closer: staleCloser);
+        manager.Register("fresh", writer, closer: freshCloser);
+
+        time.Advance(TimeSpan.FromSeconds(20));
+        manager.UpdateStatus("fresh", new NodeStatus { NodeId = "fresh" });
+        manager.RemoveStaleNodes(TimeSpan.FromSeconds(15));
+
+        Assert.True(staleCloser.IsCancellationRequested);
+        Assert.False(freshCloser.IsCancellationRequested);
+    }
+
+    [Fact]
+    public void RemoveStaleNodes_WhenCallAlreadyDisposedItsCloser_DoesNotThrow()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var manager = new NodeSessionManager(time);
+        var closer = new CancellationTokenSource();
+        manager.Register("node_1", new Mock<IServerStreamWriter<ControlCommand>>().Object, closer: closer);
+        closer.Dispose();
+
+        time.Advance(TimeSpan.FromSeconds(20));
+
+        Assert.Equal(["node_1"], manager.RemoveStaleNodes(TimeSpan.FromSeconds(15)));
+    }
+
     private static void InterlockedMax(ref int target, int value)
     {
         int current;

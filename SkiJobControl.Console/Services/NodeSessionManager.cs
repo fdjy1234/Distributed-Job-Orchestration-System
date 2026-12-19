@@ -17,6 +17,14 @@ public class NodeSessionManager
         public SemaphoreSlim WriteLock { get; } = new(1, 1);
         public NodeStatus? LastStatus { get; set; }
         public DateTimeOffset LastSeenUtc { get; set; }
+        /// <summary>Owned by the gRPC call; cancelled here to end a stream the Console has declared dead.</summary>
+        public CancellationTokenSource? Closer { get; init; }
+
+        public void Close()
+        {
+            try { Closer?.Cancel(); }
+            catch (ObjectDisposedException) { /* the call has already ended */ }
+        }
     }
 
     private readonly ConcurrentDictionary<string, Session> _sessions = new();
@@ -28,10 +36,14 @@ public class NodeSessionManager
     }
 
     /// <summary>Registers a node session. Returns the peer of a session that was replaced, if any (used to detect impersonation / duplicate ids).</summary>
-    public string? Register(string nodeId, IServerStreamWriter<ControlCommand> writer, string peer = "unknown")
+    /// <param name="closer">
+    /// Cancelled when the sweeper drops the session as stale (see <see cref="RemoveStaleNodes"/>).
+    /// The gRPC call should read with its token so it ends and the Host reconnects. The caller owns and disposes it.
+    /// </param>
+    public string? Register(string nodeId, IServerStreamWriter<ControlCommand> writer, string peer = "unknown", CancellationTokenSource? closer = null)
     {
         var now = _time.GetUtcNow();
-        var session = new Session { Writer = writer, Peer = peer, ConnectedAtUtc = now, LastSeenUtc = now };
+        var session = new Session { Writer = writer, Peer = peer, ConnectedAtUtc = now, LastSeenUtc = now, Closer = closer };
         string? replacedPeer = null;
         _sessions.AddOrUpdate(nodeId, session, (_, old) =>
         {
@@ -106,7 +118,10 @@ public class NodeSessionManager
     public IReadOnlyList<NodeStatus> GetNodeStatuses() =>
         _sessions.Values.Select(s => s.LastStatus).Where(s => s is not null).Cast<NodeStatus>().ToList();
 
-    /// <summary>Removes and returns ids of nodes that have not sent a status within <paramref name="timeout"/>.</summary>
+    /// <summary>
+    /// Removes and returns ids of nodes that have not sent a status within <paramref name="timeout"/>,
+    /// and closes their streams so a Host that resumes later reconnects instead of writing to a session nobody tracks.
+    /// </summary>
     public IReadOnlyList<string> RemoveStaleNodes(TimeSpan timeout)
     {
         var cutoff = _time.GetUtcNow() - timeout;
@@ -115,6 +130,7 @@ public class NodeSessionManager
         {
             if (kv.Value.LastSeenUtc < cutoff && _sessions.TryRemove(kv))
             {
+                kv.Value.Close();
                 stale.Add(kv.Key);
             }
         }
