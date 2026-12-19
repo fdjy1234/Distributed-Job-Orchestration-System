@@ -17,6 +17,7 @@ graph TB
         Hub[NodeHub - SignalR groups]
         Svc[JobControlService - gRPC]
         Ctrl[ControlController / JobsController]
+        Evt[SystemEventLog]
         Sess[NodeSessionManager]
         Sweep[StaleSessionSweeper]
         Health["/health  /metrics"]
@@ -43,6 +44,9 @@ graph TB
     Ctrl --> Sess
     Sess <-->|gRPC bidi stream| SC
     Svc --> Hub
+    Svc --> Evt
+    Ctrl --> Evt
+    Evt -->|AppendSystemLog| Hub
     SC --> State
     JD --> State
     JD -->|Dequeue w/ lease| Repo
@@ -63,37 +67,43 @@ graph TB
 | `JobControlServiceImplementation` | gRPC `OpenSession` 雙向流；第一筆狀態綁定 NodeId，之後拒絕變更，記錄 peer 變化 |
 | `NodeSessionManager` | 節點會話表（peer、連線/最後回報時間、最新狀態），序列化寫入、過期清理 |
 | `StaleSessionSweeper` | 定期移除超過 `Console:StaleNodeTimeoutSeconds` 未回報的節點並廣播 `NodeDisconnected` |
-| `INodeStatusBroadcaster` | SignalR 廣播抽象；群組 `nodes:all`、`node:{id}` |
-| `ControlController` | `GET /api/control/nodes`, `GET nodes/{id}`, `POST terminate`, `POST nodes/{id}/pause|resume|drain|scale` |
-| `JobsController` | `GET /api/jobs/stats`, `GET /api/jobs?status&take`, `GET /api/jobs/{id}`, `POST /api/jobs`, `POST /api/jobs/{id}/retry` |
+| `INodeStatusBroadcaster` | SignalR 廣播抽象；群組 `nodes:all`、`node:{id}`；事件 `UpdateNodeStatus`、`NodeDisconnected` |
+| `ISystemEventLog` (`SignalRSystemEventLog`) | Web UI「系統事件 Log」：以 `AppendSystemLog {level, message, timestamp}` 推送給 `nodes:all` 群組（詳見 3.5）；推送失敗只記 Debug，不影響 gRPC 會話或 API |
+| `NodeHub` (`/hubs/node`) | `SubscribeToAll` / `SubscribeToNode(id)` 與對應的 Unsubscribe；需 API Key |
+| `ControlController` | `GET /api/control/nodes`, `GET nodes/{id}`, `POST terminate`, `POST nodes/{id}/pause`、`resume`、`drain`、`scale` |
+| `JobsController` | `GET /api/jobs/stats`, `GET /api/jobs?status&take`, `GET /api/jobs/{id}`, `POST /api/jobs`, `POST /api/jobs/{id}/retry`, `POST /api/jobs/mock`（批次產生模擬任務：`count` 1–200、`prefix`、`jobType`、`durationMs`；JobId 為 `{PREFIX}_{yyyyMMddHHmmss}_{seq}`） |
 | `Auth/*` | 共用 API Key：REST `X-Api-Key`、SignalR `access_token`（僅 `/hubs/*`）、gRPC metadata `x-api-key`；`SecurityStartupValidator` 於非 Development 強制 Key ≥16 字元 |
 | `Middleware/SecurityHeadersMiddleware` | CSP、`X-Frame-Options`、`nosniff`、`Referrer-Policy`、COOP、Permissions-Policy |
-| `AuditLogger` | 類別 `SkiJobControl.Audit`（EventId 9000）：記錄任務新增/重試、節點指令的操作者、IP、結果 |
+| `AuditLogger` | 類別 `SkiJobControl.Audit`（EventId 9000）：記錄任務新增/重試/批次模擬、節點指令的操作者、IP、結果 |
 | `Telemetry/*` | Meter `SkiJobControl.Console`（skijob.console.nodes_connected、workers_active、status_updates、commands_sent）、`ClusterHealthCheck` |
 | Kestrel | `Console:HttpPort`(HTTP/1.1) + `Console:GrpcPort`(HTTP/2)；設定 `CertificatePath` 即啟用 TLS |
+| `wwwroot/` | `index.html` + `js/app.js` + `css/site.css`；SignalR client 本地化於 `lib/signalr`。統計卡、新增任務、產生模擬 Job、節點卡（Pause/Resume/Drain/Scale/Kill）、系統事件 Log（保留最新 300 筆） |
 
 ### 2.2 SkiJobControl.Host（節點代理）
 | 組件 | 職責 |
 |---|---|
-| `ConsoleSessionClient` | 維持 gRPC 會話（1s→30s 指數退避重連、HTTP/2 keepalive），每 `StatusIntervalMs` 回報 CPU/RAM（含 Worker）、Pool、Paused/Draining；處理 5 種指令 |
+| `ConsoleSessionClient` | 維持 gRPC 會話（1s→30s 指數退避重連、HTTP/2 keepalive），每 `StatusIntervalMs` 回報 CPU/RAM（含 Worker）、Pool、Paused/Draining；處理 5 種指令；記錄會話開始、最後回報、最後指令、最後錯誤時間供 `GetHealth()` 使用 |
 | `JobDispatcher` | `AcceptsJobs` 時：預留閒置 Worker → `DequeueJobAsync(nodeId, lease)` → `AssignJob`；失敗則釋放並 `FailJobAsync` |
 | `JobMaintenance` | 每 `LeaseRenewIntervalSeconds`：殺掉超過 `JobTimeoutSeconds` 的 Worker、續租進行中任務（續租失敗即 `CancelJob`）、每 `ReclaimIntervalSeconds` 回收過期租約 |
 | `WorkerProcessManager` (`IWorkerPool`) | 行程池：啟動/補足/縮減、解析 Worker JSON 訊息、`KillWorker`、`KillTimedOutWorkers`、`Scale`；事件 `WorkerLostJob`、`JobCompleted` |
 | `NodeControlState` | Pause / Resume / Drain 旗標 |
 | `HostService` | 組合上述迴圈；以 Channel 佇列處理 Worker 事件（無 fire-and-forget）；每 10 秒輸出 `HealthCheck` 日誌 |
-| `HostMetrics` | Meter `SkiJobControl.Host`（jobs.dispatched/completed/lost、leases.reclaimed、job.duration、pool.size/active） |
+| `HostMetrics` | Meter `SkiJobControl.Host`（jobs.dispatched/completed/lost、leases.reclaimed、commands.received、job.duration、pool.size/active） |
 
 #### Host 健康檢查遙測 (每 10 秒)
-Host 會固定輸出 `HealthCheck` 日誌，以便快速判斷節點是否仍與 Console 維持可用的 gRPC session。
+Host 會固定輸出 `HealthCheck` 日誌（`HostService` 讀取 `ConsoleSessionClient.GetHealth()` 與 Worker 池快照），以便快速判斷節點是否仍與 Console 維持可用的 gRPC session。範例：
+```
+HealthCheck | SessionAlive=True | SessionUptimeSec=70 | LastStatusSentSecAgo=1.9 | LastCommandSecAgo=10.8 | LastGrpcErrorSecAgo=-1 | WorkerPool=2 | ActiveWorkers=0
+```
 
 輸出欄位包含：
 *   `SessionAlive`: 目前是否有存活中的 gRPC session。
-*   `SessionUptimeSec`: 本次 session 的存活秒數。
-*   `LastStatusSentSecAgo`: 距離上次成功回報 `NodeStatus` 的秒數。
+*   `SessionUptimeSec`: 本次 session 的存活秒數（未連線時為 -1）。
+*   `LastStatusSentSecAgo`: 距離上次成功回報 `NodeStatus` 的秒數（尚未回報時為 -1）。
 *   `LastCommandSecAgo`: 距離上次接收到控制命令的秒數（尚未收到時為 -1）。
 *   `LastGrpcErrorSecAgo`: 距離上次 gRPC 連線錯誤的秒數（尚未發生時為 -1）。
 *   `WorkerPool`: Worker 池目前進程數。
-*   `ActiveWorkers`: 非 Idle 狀態的 Worker 數。
+*   `ActiveWorkers`: 忙碌中（`Assigned` 或 `Running`）的 Worker 數。
 
 此遙測可用於：
 *   快速辨識「session 已斷線但進程仍在」的問題。
@@ -102,7 +112,7 @@ Host 會固定輸出 `HealthCheck` 日誌，以便快速判斷節點是否仍與
 
 ### 2.3 SkiJobControl.Worker（工作行程）
 * `WorkerLoop`：讀 stdin 指令，一次執行一個任務（背景 Task，支援 `CancelJob`），以 `@ski:` JSON 行回報。
-* `IJobHandler` / `JobHandlerRegistry`：依 `Job.JobType` 路由（不分大小寫），可設 fallback。內建 `NoopHandler`、`SimulatedWorkHandler`（payload `{durationMs, steps, fail}`）。
+* `IJobHandler` / `JobHandlerRegistry`：依 `Job.JobType` 路由（不分大小寫），可設 fallback。內建 `NoopHandler`（`noop`）與 `SimulatedWorkHandler`（payload `{durationMs, steps, fail}`，註冊為 `sync`、`report`、`cleanup`、`email`、`backup`，並作為未知類型的 fallback，例如模擬任務的 `simulation`）。
 * 完成/失敗由 Worker 直接寫回 Repository（`CompleteJobAsync` / `FailJobAsync`）。
 
 ### 2.4 SkiJobControl.Core（共用）
@@ -110,15 +120,15 @@ Host 會固定輸出 `HealthCheck` 日誌，以便快速判斷節點是否仍與
 * `JobStatus`：`Pending=0, Processing=1, Succeeded=2, Failed=9`。
 * `IJobRepository`：`DequeueJobAsync(workerId, lease)`、`RenewLeaseAsync`、`CompleteJobAsync`、`FailJobAsync`（回傳新狀態）、`ReclaimExpiredLeasesAsync`、`UpdateJobStatusAsync`、`GetJobByIdAsync`、`EnqueueJobAsync`、`ListJobsAsync`、`GetQueueStatsAsync`。
 * `JobRetryPolicy`：失敗時 `RetryCount < MaxRetries` → 回 Pending，`ScheduledAtUtc = now + min(5s·2^(n-1), 300s)`；否則 Failed。
-* 實作：`FileJobRepository`（跨行程 Mutex + JSON 檔，開發/測試用）、`OracleJobRepository`（`FOR UPDATE SKIP LOCKED`，schema 見 `docs/sql/jobs_oracle.sql`）。
+* 實作：`FileJobRepository`（跨行程 Mutex + JSON 檔，開發/測試用；檔案不存在時自動建立資料夾並放入範例任務）、`OracleJobRepository`（`FOR UPDATE SKIP LOCKED`，schema 見 `docs/sql/jobs_oracle.sql`）。
 * `JobRepositoryFactory`：由 `Repository` 設定區段或環境變數 `SKIJOB_REPOSITORY_PROVIDER / SKIJOB_REPOSITORY_CONNECTION / SKIJOB_JOBS_FILE` 建立，Host 以相同環境變數傳給 Worker。
 * `Protocol/WorkerProtocol`：Host↔Worker 協定（見 3.4）。
 
 ### 2.5 SkiJobControl.Protos
 `JobControlService.OpenSession(stream NodeStatus) returns (stream ControlCommand)`
-* `NodeStatus`：node_id, cpu_usage, ram_usage_mb, workers[], paused, draining, pool_size, host_name, version。
-* `WorkerInfo`：process_id, current_job_id, status, job_started_at_unix_ms, progress。
-* `ControlCommand.payload`：`terminate_worker{process_id, job_id}`、`pause_node`、`resume_node`、`scale_pool{pool_size}`、`drain_node`。
+* `NodeStatus`：node_id, cpu_usage, ram_usage_mb（Host + 所有 Worker）, active_workers, workers[], paused, draining, pool_size, host_name, version。
+* `WorkerInfo`：process_id, job_id, status（`Idle` / `Assigned` / `Running` / `Exiting`）, job_started_at_unix_ms（未執行時為 0）, progress（0–100）。
+* `ControlCommand`：command_id + payload：`terminate_worker{process_id, job_id}`、`pause_node`、`resume_node`、`scale_pool{pool_size}`、`drain_node`。
 
 ## 3. 流程
 
@@ -184,6 +194,20 @@ sequenceDiagram
 * 指令（Host→Worker）：`{"type":"StartJob","jobId":"J1"}`、`{"type":"CancelJob","jobId":"J1"}`、`{"type":"Terminate"}`
 * 訊息（Worker→Host）：`Ready`、`JobStarted`、`Progress{progress}`、`JobFinished`、`JobFailed{error}`、`Exiting`
 
+### 3.5 系統事件 Log
+Console 將操作與叢集事件推送到 Web UI 下方的「系統事件 Log」（SignalR `AppendSystemLog`，最新在上）：
+
+| 來源 | 事件 | 等級 |
+|---|---|---|
+| `JobControlServiceImplementation` | `Node connected: {id}` / `Node disconnected: {id}`（gRPC 串流結束時） | info / warn |
+| `JobControlServiceImplementation` | `{node} Worker {pid} => {status} (Job: {id})`，僅在狀態或任務變化時寫入（以節點 + PID 去重） | info |
+| `JobControlServiceImplementation` | `Session error on node {id}: ...` | error |
+| `ControlController` | `Command {Type} sent to {node}` / `Command {Type} failed: node {id} not connected` | info / warn |
+| `JobsController` | `Job queued: {id}`、`Mock jobs queued: {n} (prefix=..., type=...)` | info |
+
+Web UI 另會寫入本機事件（SignalR 連線成功/中斷/重連、產生 Job 結果）。
+`StaleSessionSweeper` 移除逾時節點時目前只廣播 `NodeDisconnected`（節點卡消失），不寫入事件 Log。
+
 ## 4. 安全
 * 單一共用 API Key（`Security:ApiKey` / `Host:ApiKey`）保護 REST、SignalR、gRPC；比較使用 `FixedTimeEquals`；無效 Key 會以來源 IP 記錄警告。
 * 非 Development 環境未設定 Key（且未明確 `Security:AllowAnonymous=true`）或 Key < 16 字元時拒絕啟動；docker-compose 以 Production 執行並強制 `SKIJOB_API_KEY`。
@@ -191,19 +215,22 @@ sequenceDiagram
 * `/api/*` 依來源 IP 固定視窗限流（`Security:RateLimitPerMinute`，429），限流在驗證之前以抵擋暴力猜測。
 * 輸入驗證：JobId / NodeId 限 `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`；JobType ≤64；Payload ≤64KB 且須為合法 JSON；Priority ±1000；MaxRetries 0–20。gRPC 非法 NodeId 回 `InvalidArgument`。錯誤一律為 RFC 7807 ProblemDetails。
 * 請求大小：Kestrel body 1MB、gRPC 訊息 1MB；關閉 `Server` 標頭；非 Development 啟用 HSTS。
-* Web UI：無 inline script/style，SignalR client 本地化於 `wwwroot/lib`，嚴格 CSP（`script-src 'self'`）；所有動態內容經 escape，事件以 `data-*` 委派，杜絕屬性注入 XSS。
+* Web UI：無 inline script/style，SignalR client 本地化於 `wwwroot/lib`，嚴格 CSP（`script-src 'self'`）；所有動態內容經 escape，事件以 `data-*` 委派，杜絕屬性注入 XSS。系統事件 Log 的訊息含 Host 回報的 NodeId / JobId，一律以 `textContent` 寫入，不經 HTML 解析。
+* `POST /api/jobs/mock`：`count` 限 1–200、`prefix` 限英數 ≤16、`durationMs` 0–600000，避免單次請求灌爆佇列。
 * 稽核：`SkiJobControl.Audit` 日誌類別可獨立導向 SIEM。
 * 設定 `Console:CertificatePath` 後兩個埠皆走 TLS；Host 的 `ConsoleUrl` 改為 `https://`。
 * gRPC 會話綁定首個 `NodeId`，重複 NodeId 連入會記錄原 peer 並取代。
 * 供應鏈：CI 執行 `dotnet list package --vulnerable --include-transitive`，Dependabot 每週更新。
 
 ## 5. 可觀測性
-* `GET /health`（匿名）：含 `ClusterHealthCheck`（已連線節點數）。
+* `GET /health`（匿名）：含 `ClusterHealthCheck`；無節點連線為 Degraded、Repository 無法存取為 Unhealthy，否則 Healthy（回報已連線節點數）。
 * `GET /metrics`（匿名）：Prometheus 格式，含 ASP.NET Core 與 `SkiJobControl.Console` Meter。Host 以 `SkiJobControl.Host` Meter 發佈，可用 OpenTelemetry Collector / dotnet-counters 擷取。
-* 全程 `ILogger` 結構化日誌。
+* 全程 `ILogger` 結構化日誌；Host 每 10 秒輸出 `HealthCheck`（見 2.2）。
+* Web UI 系統事件 Log：給操作人員看的即時事件（見 3.5），不取代伺服器日誌。
 
 ## 6. 部署
 * **Console**：中央伺服器，開放 `HttpPort`(5249) 與 `GrpcPort`(5250)。
 * **Host**：每台工作機一個，需連得到 Console gRPC 埠與同一 Repository。
 * **Worker**：與 Host 同目錄或由 `Host:WorkerPath`/`WorkerArguments` 指定（Docker 版以 `dotnet /app/worker/SkiJobControl.Worker.dll` 啟動）。
+* **Windows 本機 Demo**：`start_system.bat`（1 Host）/ `start_system_2hosts.bat`（2 Host）。以 Development 執行（不需 API Key、啟用 Swagger），Console 與所有 Host 透過 `Repository__JobsFilePath` 共用 `shared\jobs_mock.json`（不納入版控）；Host 的 `WorkerPath` 取自 `appsettings.json`（`..\SkiJobControl.Worker\bin\Debug\net11.0\SkiJobControl.Worker.exe`）。
 * **Docker**：`docker compose up --build`；`docker compose up --scale host=3`。生產環境請改用 Oracle Repository（File Repository 僅適用單機共用磁碟）。

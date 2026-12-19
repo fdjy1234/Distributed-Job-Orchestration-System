@@ -31,26 +31,51 @@ dotnet test SkiJobControl.Tests
 | `Security` | `RateLimitPerMinute` | 300 | `/api/*` 每個來源 IP 每分鐘上限（0 = 停用），超過回 429 |
 | `Host` | `ConsoleUrl` | http://localhost:5250 | |
 | `Host` | `ApiKey` | — | 須與 Console 相同 |
-| `Host` | `WorkerPath`, `WorkerArguments` | SkiJobControl.Worker.exe | 可為 `dotnet` + `path/to/Worker.dll` |
+| `Host` | `WorkerPath`, `WorkerArguments` | SkiJobControl.Worker.exe | 可為 `dotnet` + `path/to/Worker.dll`；相對路徑先以目前目錄解析，再以程式目錄解析。`appsettings.json` 預設為 `..\SkiJobControl.Worker\bin\Debug\net11.0\SkiJobControl.Worker.exe`（從 Host 專案目錄 `dotnet run`） |
 | `Host` | `MinPoolSize` | 2 | 可由 Console `scale` 動態調整 |
 | `Host` | `NodeId` | 機器名+亂數 | 建議固定；限英數與 `_ . : -`，≤128 字元 |
 | `Host` | `JobTimeoutSeconds` | 300 | 超時殺 Worker 並重排 |
 | `Host` | `LeaseSeconds` / `LeaseRenewIntervalSeconds` / `ReclaimIntervalSeconds` | 60 / 20 / 30 | 租約機制 |
 | `Host` | `PollIntervalMs` / `StatusIntervalMs` | 3000 / 2000 | |
 | `Repository` | `Provider` | File | `File` 或 `Oracle` |
-| `Repository` | `JobsFilePath` | jobs.json | File provider |
+| `Repository` | `JobsFilePath` | jobs_mock.json | File provider；相對路徑以各程式的執行檔目錄為基準，資料夾不存在會自動建立。**Console 與 Host 必須指向同一個檔案**，否則 UI 新增的任務不會被 Host 取走 |
 | `Repository` | `ConnectionString` | — | Oracle provider |
 
 Worker 由 Host 啟動時透過環境變數 `SKIJOB_REPOSITORY_PROVIDER`、`SKIJOB_REPOSITORY_CONNECTION`、`SKIJOB_JOBS_FILE` 取得相同 Repository 設定；`SKIJOB_SIMULATED_DURATION_MS` 控制模擬任務時長。
 
 ### 2.3 本機執行
+
+**一鍵啟動（Windows）**
+```bat
+start_system.bat          :: Console + 1 個 Host
+start_system_2hosts.bat   :: Console + 2 個 Host
+```
+腳本會結束殘留的 Console/Host/Worker 行程、以 Debug 建置 solution、開啟 Console 視窗，8 秒後開啟 Host 視窗，最後開啟 `http://localhost:5249`。
+腳本設定的環境變數會被各視窗繼承：
+* `ASPNETCORE_ENVIRONMENT` / `DOTNET_ENVIRONMENT` = `Development`：啟用 Swagger，Console 不需 API Key。
+* `Repository__JobsFilePath` = `<repo>\shared\jobs_mock.json`：Console 與所有 Host 共用同一個任務檔。`shared\` 不納入版控，首次執行時自動建立並放入範例任務；要清空佇列，關閉系統後刪除此資料夾即可。
+
+**手動啟動**
+先讓兩邊指向同一個任務檔（PowerShell）：
+```powershell
+$env:Repository__JobsFilePath = "$PWD\shared\jobs_mock.json"
+```
 ```bash
 # 終端 1
 cd SkiJobControl.Console && dotnet run      # UI http://localhost:5249, Swagger /swagger (Development)
 # 終端 2
 cd SkiJobControl.Host && dotnet run
 ```
-Web UI 右上角輸入 API Key（存於 localStorage）。可在 UI 新增任務、Pause / Resume / Drain / Scale 節點、終止 Worker。
+`dotnet run` 使用 `Properties/launchSettings.json` 的 Development 設定；加 `--no-launch-profile` 則為 Production，Console 會要求 `Security:ApiKey`。
+
+**Web UI 操作**
+* 右上角輸入 API Key（存於 localStorage；Development 未設定 Key 時可留空）。
+* 「新增任務」：單筆入列（JobType、Payload JSON、優先權）。
+* 「產生模擬 Job」：輸入筆數（1–200）與前綴，批次入列 `simulation` 任務（`POST /api/jobs/mock`），每筆約 5 秒。
+* 節點卡：Pause / Resume / Drain / Scale 節點、Kill 單一 Worker。
+* 「系統事件 Log」：即時顯示節點連線、Worker 狀態變化、指令與任務佇列事件。
+
+**Host 健康檢查日誌**：Host 視窗每 10 秒輸出一行 `HealthCheck`，`SessionAlive=False` 表示未連上 Console。欄位說明見架構說明書 2.2。
 
 ### 2.4 Docker
 ```bash
@@ -87,12 +112,23 @@ docker compose up --scale host=3
 1. `job_control.proto` 的 `ControlCommand.payload` 新增訊息；建置產生程式碼。
 2. `ControlController` 新增端點呼叫 `SendAsync`。
 3. `ConsoleSessionClient.HandleCommand` 新增 case；若牽涉行程池，於 `IWorkerPool` / `WorkerProcessManager` 擴充。
-4. `wwwroot/index.html` 加按鈕。
+4. Web UI：在 `wwwroot/js/app.js` 的 `actions` 加入處理函式，並在 `renderNodes()` 產生帶 `data-action` 的按鈕（CSP 禁止 inline `onclick`）。
+5. `ControlController.SendAsync` 已統一處理稽核、指標與系統事件 Log，不需另外寫入。
 
 ### 4.3 新增 Repository 實作
 實作 `IJobRepository`（注意 `DequeueJobAsync` 必須原子性地取走並設定租約），於 `JobRepositoryProvider` 與 `JobRepositoryFactory.Create` 註冊。
 
-### 4.4 修改 Worker 協定
+### 4.4 寫入系統事件 Log
+需要讓操作人員在 Web UI 看到的事件，注入 `ISystemEventLog` 並呼叫：
+```csharp
+await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
+```
+* 等級：`Info` / `Warn` / `Error`；訊息為純文字（UI 以 `textContent` 顯示，不要放 HTML）。
+* 寫入為 best effort：推送失敗不會拋出例外，不需 try/catch。
+* 高頻事件（例如每次狀態回報）請先去重，參考 `JobControlServiceImplementation` 對 Worker 狀態的處理。
+* 測試中以 `ConfigureTestServices` 換成 `RecordingSystemEventLog`（見 `SystemEventLogTests`）。
+
+### 4.5 修改 Worker 協定
 `Core/Protocol/WorkerProtocol.cs` 為唯一定義處（source-generated JSON）。Host 的 `WorkerProcessManager` 與 Worker 的 `WorkerLoop` 皆引用該類別。
 
 ## 5. 測試
@@ -103,12 +139,18 @@ docker compose up --scale host=3
 | `WorkerLoopTests` | 以記憶體 stdin/stdout 驗證完整任務流程、取消、busy 拒絕 |
 | `JobDispatcherTests` / `JobMaintenanceTests` | Moq `IWorkerPool` + `IJobRepository`，含 Pause/Drain、租約遺失取消、回收間隔 |
 | `NodeSessionManagerTests` | 會話取代、序列化寫入、過期清理 |
-| `ConsoleApiTests` | `WebApplicationFactory`：API Key 401/204、`/health`、Jobs API、gRPC OpenSession + REST 指令端到端、gRPC 未授權 |
+| `ConsoleApiTests` | `WebApplicationFactory`：API Key 401/204、`/health`、Jobs API、`/api/jobs/mock`（批次入列、400 驗證、401）、gRPC OpenSession + REST 指令端到端、gRPC 未授權 |
+| `SystemEventLogTests` | 節點連線/斷線事件、Worker 狀態變化只寫一次、模擬任務與指令事件 |
 | `SecurityTests` / `RateLimitTests` | 安全標頭與 CSP、query token 僅限 `/hubs`、輸入驗證 400、Retry 409/204、非法 NodeId、啟動安全檢查、429 限流 |
 
 新功能請先寫失敗測試；時間相關邏輯一律注入 `TimeProvider` 並以 `FakeTimeProvider` 測試。
 
-CI（`.github/workflows/ci.yml`）在每次 push / PR 執行 Release `-warnaserror` 建置、測試、`dotnet list package --vulnerable` 與 Docker image 建置；Dependabot 每週更新 NuGet / Actions / Docker。
+CI（`.github/workflows/ci.yml`）在每次 push 到 `master` / `main` 與每個 PR 執行：
+* Windows 與 Ubuntu 各跑一次 Release `-warnaserror` 建置與測試，上傳測試結果（`test-results-<os>`）。
+* Ubuntu 上執行 `dotnet list package --vulnerable --include-transitive`，有弱點即失敗。
+* 建置與測試通過後，建置 Console / Host 的 Docker image。
+
+Dependabot 每週更新 NuGet / Actions / Docker。
 
 ## 6. FAQ
 * **401 Unauthorized**：REST 帶 `X-Api-Key`（query `access_token` 只在 `/hubs/*` 有效），SignalR 用 `accessTokenFactory`，Host 設 `Host:ApiKey`。
@@ -117,4 +159,7 @@ CI（`.github/workflows/ci.yml`）在每次 push / PR 執行 Release `-warnaserr
 * **gRPC `Unauthenticated`**：Host 與 Console 的 Key 不一致。
 * **節點顯示後消失**：Host 超過 `StaleNodeTimeoutSeconds` 未回報，檢查網路或 `StatusIntervalMs`。
 * **任務一直回到 Pending**：Worker 當機或超時，查看 `LastError` 與 `RetryCount`；達 `MaxRetries` 後轉 Failed，可用 `/api/jobs/{id}/retry`（原子操作，重設 RetryCount；非 Failed 回 409）。
-* **Worker 無法啟動**：確認 `Host:WorkerPath`；Docker 內請用 `WorkerPath=dotnet`、`WorkerArguments=/app/worker/SkiJobControl.Worker.dll`。
+* **Worker 無法啟動**：確認 `Host:WorkerPath`；Docker 內請用 `WorkerPath=dotnet`、`WorkerArguments=/app/worker/SkiJobControl.Worker.dll`。`appsettings.json` 的預設路徑指向 Debug 建置，以 Release 建置時請改路徑。
+* **UI 新增的任務一直是 Pending、Host 沒有接**：Console 與 Host 使用了不同的任務檔。兩邊設定同一個 `Repository:JobsFilePath`（`start_system*.bat` 已設定）。
+* **Host 日誌 `HealthCheck | SessionAlive=False`**：Host 連不上 Console。確認 Console 已啟動、`Host:ConsoleUrl` 指向 gRPC 埠 5250（不是 5249）、兩邊 API Key 一致。
+* **系統事件 Log 沒有內容**：確認右上角顯示「SignalR 已連線」；API Key 錯誤時 SignalR 會連線失敗。
