@@ -82,6 +82,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<NodeSessionManager>();
 builder.Services.AddSingleton<INodeStatusBroadcaster, SignalRNodeStatusBroadcaster>();
 builder.Services.AddSingleton<ISystemEventLog, SignalRSystemEventLog>();
+builder.Services.AddSingleton<WorkerStateTracker>();
 builder.Services.AddSingleton<ConsoleMetrics>();
 builder.Services.AddSingleton<AuditLogger>();
 builder.Services.AddHostedService<StaleSessionSweeper>();
