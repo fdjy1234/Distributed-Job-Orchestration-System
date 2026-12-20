@@ -105,6 +105,9 @@ public class StaleSessionTests : IClassFixture<StaleSessionConsoleFactory>
         Assert.DoesNotContain(nodes.EnumerateArray(), n => n.GetProperty("nodeId").GetString() == node);
         Assert.Equal(HttpStatusCode.NotFound, (await Client().PostAsync($"/api/control/nodes/{node}/pause", null)).StatusCode);
         Assert.False(await sessions.SendCommandAsync(node, new ControlCommand()));
+        // The sweeper reports the node once; the closed call adds no disconnect event or broadcast of its own.
+        Assert.Single(_factory.Events.Events, e => e.Level == SystemEventLevel.Warn && e.Message.EndsWith(node, StringComparison.Ordinal));
+        Assert.Single(_factory.Broadcaster.Events, e => e == "disconnected:" + node);
 
         // A fresh session (what ConsoleSessionClient does after its backoff) registers normally and takes commands.
         using var call2 = grpc.OpenSession(new Metadata { { "x-api-key", ConsoleApiFactory.ApiKey } });
