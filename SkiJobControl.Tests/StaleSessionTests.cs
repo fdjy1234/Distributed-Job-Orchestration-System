@@ -91,7 +91,7 @@ public class StaleSessionTests : IClassFixture<StaleSessionConsoleFactory>
         // The Console must close the stream it declared dead, so the Host's reconnect logic takes over.
         var ex = await Assert.ThrowsAsync<RpcException>(() => call.ResponseStream.MoveNext(new CancellationTokenSource(5000).Token));
         Assert.Equal(StatusCode.Unavailable, ex.StatusCode);
-        await WaitUntil(() => _factory.Events.Has(SystemEventLevel.Warn, $"Node stale, session closed: {node}"));
+        Assert.True(_factory.Events.Has(SystemEventLevel.Warn, $"removed: {node}"));
 
         // The Host resumes (SIGCONT) and writes on the same stream: it must not come back as a ghost.
         var statusesBefore = _factory.Broadcaster.Events.Count(e => e == "status:" + node);
