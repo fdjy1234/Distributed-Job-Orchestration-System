@@ -32,10 +32,13 @@ public class JobControlServiceImplementation : JobControlService.JobControlServi
     public override async Task OpenSession(IAsyncStreamReader<NodeStatus> requestStream, IServerStreamWriter<ControlCommand> responseStream, ServerCallContext context)
     {
         string? nodeId = null;
+        // Cancelled by the client going away, or by NodeSessionManager when it declares this stream dead (stale node).
+        using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+        bool ClosedByConsole() => sessionCts.IsCancellationRequested && !context.CancellationToken.IsCancellationRequested;
 
         try
         {
-            await foreach (var status in requestStream.ReadAllAsync(context.CancellationToken))
+            await foreach (var status in requestStream.ReadAllAsync(sessionCts.Token))
             {
                 if (string.IsNullOrWhiteSpace(status.NodeId)) continue;
 
@@ -46,7 +49,7 @@ public class JobControlServiceImplementation : JobControlService.JobControlServi
                         throw new RpcException(new Status(StatusCode.InvalidArgument, "NodeId: " + Identifiers.ErrorMessage));
                     }
                     nodeId = status.NodeId;
-                    var replacedPeer = _sessionManager.Register(nodeId, responseStream, context.Peer);
+                    var replacedPeer = _sessionManager.Register(nodeId, responseStream, context.Peer, sessionCts);
                     if (replacedPeer is not null && replacedPeer != context.Peer)
                     {
                         // Legitimate on reconnect from a new port, but also what impersonation would look like.
@@ -63,11 +66,20 @@ public class JobControlServiceImplementation : JobControlService.JobControlServi
                 }
 
                 _sessionManager.UpdateStatus(nodeId, status);
+                // A status read just before the session was dropped must not reach the UI.
+                sessionCts.Token.ThrowIfCancellationRequested();
                 _metrics.StatusUpdates.Add(1);
-                await _broadcaster.NodeStatusUpdatedAsync(status, context.CancellationToken);
-                await LogWorkerChangesAsync(status, context.CancellationToken);
+                await _broadcaster.NodeStatusUpdatedAsync(status, sessionCts.Token);
+                await LogWorkerChangesAsync(status, sessionCts.Token);
             }
             _logger.LogInformation("Node {NodeId} closed its stream.", nodeId);
+        }
+        catch (OperationCanceledException) when (ClosedByConsole())
+        {
+            // The sweeper already removed the node, told the UI, logged the timeout and cleared its worker states.
+            // End the call with an error so the Host sees the stream fail and reconnects through its backoff path.
+            _logger.LogWarning("Closed stale session of node {NodeId}.", nodeId);
+            throw new RpcException(new Status(StatusCode.Unavailable, "Session closed by Console: no status received within the stale timeout. Reconnect."));
         }
         catch (OperationCanceledException)
         {
