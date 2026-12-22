@@ -48,9 +48,6 @@ public sealed class ConsoleSessionClient
         _logger = logger;
     }
 
-    /// <summary>Raised when the operator terminates a worker; the HostService marks the job as failed without retry.</summary>
-    public event Action<int, string>? OperatorTerminatedWorker;
-
     /// <summary>Point-in-time view of the Console session, logged by the Host every 10 seconds.</summary>
     public SessionHealth GetHealth() => new(
         ToTime(Interlocked.Read(ref _sessionStartedTicks)),
@@ -174,11 +171,8 @@ public sealed class ConsoleSessionClient
         {
             case ControlCommand.PayloadOneofCase.TerminateWorker:
                 var req = command.TerminateWorker;
-                if (_pool.KillWorker(req.ProcessId, req.JobId, WorkerLossReason.OperatorTerminated))
-                {
-                    if (!string.IsNullOrEmpty(req.JobId)) OperatorTerminatedWorker?.Invoke(req.ProcessId, req.JobId);
-                }
-                else
+                // The pool raises WorkerLostJob when the process exits; HostService then marks the job Failed without retry.
+                if (!_pool.KillWorker(req.ProcessId, req.JobId, WorkerLossReason.OperatorTerminated))
                 {
                     _logger.LogWarning("Terminate ignored: worker {Pid} not found or not running job '{JobId}'.", req.ProcessId, req.JobId);
                 }

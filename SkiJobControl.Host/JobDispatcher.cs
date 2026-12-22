@@ -82,7 +82,7 @@ public sealed class JobDispatcher
             return false;
         }
 
-        if (_pool.AssignJob(pid.Value, job.JobId))
+        if (_pool.AssignJob(pid.Value, job.JobId, job.ExecutionId!))
         {
             _logger.LogInformation("Assigned job {JobId} ({JobType}) to worker {Pid}", job.JobId, job.JobType, pid);
             _metrics.JobsDispatched.Add(1);
@@ -91,7 +91,7 @@ public sealed class JobDispatcher
 
         _logger.LogWarning("Could not hand job {JobId} to worker {Pid}; returning it to the queue.", job.JobId, pid);
         _pool.ReleaseReservation(pid.Value);
-        await _repository.FailJobAsync(job.JobId, "Host could not hand job to worker", ct);
+        await _repository.FailJobAsync(job.JobId, job.ExecutionId!, "Host could not hand job to worker", ct);
         return false;
     }
 }

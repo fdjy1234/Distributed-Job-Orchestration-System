@@ -90,6 +90,7 @@ docker compose up --scale host=3
 ```json
 "Repository": { "Provider": "Oracle", "ConnectionString": "User Id=...;Password=...;Data Source=..." }
 ```
+既有資料庫升級：先停止所有 Console 與 Host，執行 `docs/sql/upgrade_add_execution_id.sql`，再啟動新版。舊版 Host 不檢查 `execution_id`，不可與新版同時執行；升級時仍為 Processing 的任務會在租約過期後自動重排。
 
 ## 3. 專案結構
 | 專案 | 內容 |
@@ -116,7 +117,7 @@ docker compose up --scale host=3
 5. `ControlController.SendAsync` 已統一處理稽核、指標與系統事件 Log，不需另外寫入。
 
 ### 4.3 新增 Repository 實作
-實作 `IJobRepository`（注意 `DequeueJobAsync` 必須原子性地取走並設定租約），於 `JobRepositoryProvider` 與 `JobRepositoryFactory.Create` 註冊。
+實作 `IJobRepository`（注意 `DequeueJobAsync` 必須原子性地取走、設定租約並產生新的 `ExecutionId`；`RenewLeaseAsync` / `CompleteJobAsync` / `FailJobAsync` / `AbortJobAsync` 必須在同一個原子操作中檢查擁有權）。請繼承 `JobOwnershipContract` 測試新的實作，於 `JobRepositoryProvider` 與 `JobRepositoryFactory.Create` 註冊。
 
 ### 4.4 寫入系統事件 Log
 需要讓操作人員在 Web UI 看到的事件，注入 `ISystemEventLog` 並呼叫：
@@ -135,8 +136,9 @@ await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
 | 測試 | 範圍 |
 |---|---|
 | `FileJobRepositoryTests` | 租約、回收、重試退避、優先序、排程時間、並發去重 |
+| `FileJobOwnershipTests` / `OracleJobOwnershipTests` | 失去租約的執行不得改動任務；Oracle 版需設定 `SKIJOB_TEST_ORACLE`（空的**測試** schema 連線字串，會清空 `jobs` 表），未設定則略過 |
 | `WorkerProtocolTests` | 編解碼、非協定行忽略 |
-| `WorkerLoopTests` | 以記憶體 stdin/stdout 驗證完整任務流程、取消、busy 拒絕 |
+| `WorkerLoopTests` | 以記憶體 stdin/stdout 驗證完整任務流程、取消、busy 拒絕、租約遺失時不影響新擁有者 |
 | `JobDispatcherTests` / `JobMaintenanceTests` | Moq `IWorkerPool` + `IJobRepository`，含 Pause/Drain、租約遺失取消、回收間隔 |
 | `NodeSessionManagerTests` | 會話取代、序列化寫入、過期清理 |
 | `ConsoleApiTests` | `WebApplicationFactory`：API Key 401/204、`/health`、Jobs API、`/api/jobs/mock`（批次入列、400 驗證、401）、gRPC OpenSession + REST 指令端到端、gRPC 未授權 |

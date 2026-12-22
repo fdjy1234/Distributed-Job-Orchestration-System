@@ -50,13 +50,6 @@ public sealed class HostService : BackgroundService
                 _logger.LogWarning("Job {JobId} failed on worker {Pid}: {Error}", result.JobId, result.ProcessId, result.Error);
             return Task.CompletedTask;
         });
-        _session.OperatorTerminatedWorker += (pid, jobId) => Enqueue(async ct =>
-        {
-            // Operator intent: fail permanently, do not retry.
-            await _jobRepository.UpdateJobStatusAsync(jobId, JobStatus.Failed, ct: ct);
-            _logger.LogWarning("Job {JobId} marked Failed (terminated by operator on worker {Pid})", jobId, pid);
-        });
-
         _processManager.Initialize();
 
         // Job polling is independent of the Console connection: jobs keep running if the Console is down.
@@ -123,7 +116,11 @@ public sealed class HostService : BackgroundService
 
         if (lost.Reason == WorkerLossReason.OperatorTerminated)
         {
-            // Handled by the OperatorTerminatedWorker event (permanent failure).
+            // Operator intent: fail permanently, do not retry.
+            if (await _jobRepository.AbortJobAsync(lost.JobId, lost.ExecutionId, "Terminated by operator", ct))
+                _logger.LogWarning("Job {JobId} marked Failed (terminated by operator on worker {Pid})", lost.JobId, lost.ProcessId);
+            else
+                LogNoLongerOwned(lost);
             return;
         }
 
@@ -132,7 +129,17 @@ public sealed class HostService : BackgroundService
             WorkerLossReason.JobTimeout => "Job exceeded timeout and worker was killed",
             _ => "Worker process exited unexpectedly"
         };
-        var status = await _jobRepository.FailJobAsync(lost.JobId, error, ct);
+        var status = await _jobRepository.FailJobAsync(lost.JobId, lost.ExecutionId, error, ct);
+        if (status is null)
+        {
+            LogNoLongerOwned(lost);
+            return;
+        }
         _logger.LogWarning("Worker {Pid} lost job {JobId} ({Reason}); job is now {Status}.", lost.ProcessId, lost.JobId, lost.Reason, status);
     }
+
+    // Normal when the worker saved its result just before exiting, or the job was reclaimed after its lease expired.
+    private void LogNoLongerOwned(WorkerLostJob lost) =>
+        _logger.LogInformation("Worker {Pid} exited ({Reason}); job {JobId} is no longer owned by that execution, leaving it unchanged.",
+            lost.ProcessId, lost.Reason, lost.JobId);
 }

@@ -64,13 +64,15 @@ public class SecurityTests : IClassFixture<ConsoleApiFactory>
     {
         var client = Client();
         var id = $"RT_{Guid.NewGuid():N}";
-        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync("/api/jobs", new { jobId = id, maxRetries = 1 })).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync("/api/jobs", new { jobId = id, maxRetries = 1, priority = 1000 })).StatusCode);
 
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsync($"/api/jobs/{id}/retry", null)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsync("/api/jobs/NO_SUCH_JOB/retry", null)).StatusCode);
 
         var repo = _factory.Services.GetRequiredService<IJobRepository>();
-        await repo.UpdateJobStatusAsync(id, JobStatus.Failed, "w1");
+        var claimed = await repo.DequeueJobAsync("w1", TimeSpan.FromMinutes(1));
+        Assert.Equal(id, claimed!.JobId);
+        Assert.True(await repo.AbortJobAsync(id, claimed.ExecutionId!, "test"));
 
         Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsync($"/api/jobs/{id}/retry", null)).StatusCode);
         var job = await repo.GetJobByIdAsync(id);

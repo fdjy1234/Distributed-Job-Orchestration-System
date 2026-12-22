@@ -10,6 +10,7 @@ public enum WorkerLossReason
 public sealed record WorkerSnapshot(
     int ProcessId,
     string? CurrentJobId,
+    string? CurrentExecutionId,
     string Status,
     DateTime? JobStartedUtc,
     int Progress)
@@ -17,7 +18,7 @@ public sealed record WorkerSnapshot(
     public bool IsBusy => Status is WorkerProcessManager.StatusRunning or WorkerProcessManager.StatusAssigned;
 }
 
-public sealed record WorkerLostJob(int ProcessId, string JobId, WorkerLossReason Reason);
+public sealed record WorkerLostJob(int ProcessId, string JobId, string ExecutionId, WorkerLossReason Reason);
 
 public sealed record WorkerJobResult(int ProcessId, string JobId, bool Succeeded, string? Error);
 
@@ -29,7 +30,7 @@ public interface IWorkerPool
     /// <summary>Atomically reserves an idle worker so the same worker cannot be handed two jobs. Returns the pid, or null.</summary>
     int? TryReserveIdleWorker();
 
-    bool AssignJob(int pid, string jobId);
+    bool AssignJob(int pid, string jobId, string executionId);
 
     void ReleaseReservation(int pid);
 
@@ -39,8 +40,8 @@ public interface IWorkerPool
     /// <summary>Kills workers whose current job has been running longer than <paramref name="timeout"/>. Returns the victims.</summary>
     IReadOnlyList<WorkerSnapshot> KillTimedOutWorkers(TimeSpan timeout);
 
-    /// <summary>Asks the worker to cancel its current job cooperatively.</summary>
-    bool CancelJob(int pid, string jobId);
+    /// <summary>Asks the worker to cancel its current job cooperatively. Ignored if the worker has moved on to another execution.</summary>
+    bool CancelJob(int pid, string jobId, string executionId);
 
     void Scale(int poolSize);
 

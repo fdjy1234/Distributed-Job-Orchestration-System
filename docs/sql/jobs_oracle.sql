@@ -7,6 +7,7 @@ CREATE TABLE jobs (
     priority      NUMBER(5)      DEFAULT 0    NOT NULL,
     scheduled_at  TIMESTAMP,                              -- UTC, NULL = run immediately
     worker_id     VARCHAR2(128),
+    execution_id  VARCHAR2(32),                           -- new value per dequeue; fences off executions that lost their lease
     lease_expire  TIMESTAMP,                              -- UTC
     retry_count   NUMBER(3)      DEFAULT 0    NOT NULL,
     max_retries   NUMBER(3)      DEFAULT 3    NOT NULL,

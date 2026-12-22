@@ -114,20 +114,22 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
 
     private void HandleWorkerExit(WorkerProcessInfo info)
     {
-        string? lostJob;
+        string? lostJob, lostExecution;
         WorkerLossReason reason;
         lock (_lock)
         {
             _pool.Remove(info);
             lostJob = info.CurrentJobId;
+            lostExecution = info.CurrentExecutionId;
             reason = info.ExitReason ?? WorkerLossReason.ProcessExited;
             info.CurrentJobId = null;
+            info.CurrentExecutionId = null;
         }
 
         _logger.LogInformation("Worker {Pid} exited (reason: {Reason})", info.Pid, reason);
         if (lostJob is not null)
         {
-            WorkerLostJob?.Invoke(new WorkerLostJob(info.Pid, lostJob, reason));
+            WorkerLostJob?.Invoke(new WorkerLostJob(info.Pid, lostJob, lostExecution ?? "", reason));
         }
         info.Process.Dispose();
         ReplenishPool();
@@ -200,6 +202,7 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
                     {
                         completed = new WorkerJobResult(info.Pid, message.JobId, message.Type == WorkerProtocol.MsgJobFinished, message.Error);
                         info.CurrentJobId = null;
+                        info.CurrentExecutionId = null;
                         info.JobStartedUtc = null;
                         info.Progress = 0;
                         info.Status = StatusIdle;
@@ -231,7 +234,7 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
         }
     }
 
-    public bool AssignJob(int pid, string jobId)
+    public bool AssignJob(int pid, string jobId, string executionId)
     {
         lock (_lock)
         {
@@ -240,15 +243,17 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
             try
             {
                 info.CurrentJobId = jobId;
+                info.CurrentExecutionId = executionId;
                 // Record start time at assignment so a worker that never acknowledges still times out
                 info.JobStartedUtc = _time.GetUtcNow().UtcDateTime;
-                WriteCommand(info, WorkerCommand.StartJob(jobId));
+                WriteCommand(info, WorkerCommand.StartJob(jobId, executionId));
                 return true;
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed to send job {JobId} to worker {Pid}", jobId, pid);
                 info.CurrentJobId = null;
+                info.CurrentExecutionId = null;
                 info.JobStartedUtc = null;
                 return false;
             }
@@ -267,15 +272,15 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
         }
     }
 
-    public bool CancelJob(int pid, string jobId)
+    public bool CancelJob(int pid, string jobId, string executionId)
     {
         lock (_lock)
         {
             var info = _pool.FirstOrDefault(w => w.Pid == pid);
-            if (info is null || info.CurrentJobId != jobId) return false;
+            if (info is null || info.CurrentExecutionId != executionId) return false;
             try
             {
-                WriteCommand(info, WorkerCommand.CancelJob(jobId));
+                WriteCommand(info, WorkerCommand.CancelJob(jobId, executionId));
                 return true;
             }
             catch (Exception ex)
@@ -355,7 +360,7 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
     {
         lock (_lock)
         {
-            return _pool.Select(w => new WorkerSnapshot(w.Pid, w.CurrentJobId, w.Status, w.JobStartedUtc, w.Progress)).ToList();
+            return _pool.Select(w => new WorkerSnapshot(w.Pid, w.CurrentJobId, w.CurrentExecutionId, w.Status, w.JobStartedUtc, w.Progress)).ToList();
         }
     }
 
@@ -386,6 +391,7 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
         public Process Process { get; }
         public int Pid { get; }
         public string? CurrentJobId { get; set; }
+        public string? CurrentExecutionId { get; set; }
         public string Status { get; set; } = StatusIdle;
         public DateTime? JobStartedUtc { get; set; }
         public int Progress { get; set; }

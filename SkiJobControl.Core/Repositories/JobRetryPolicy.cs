@@ -10,6 +10,7 @@ public static class JobRetryPolicy
     {
         job.LastError = error;
         job.WorkerId = null;
+        job.ExecutionId = null;
         job.LeaseExpireUtc = null;
         job.UpdateTimeUtc = nowUtc;
 
