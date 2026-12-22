@@ -6,6 +6,46 @@ namespace SkiJobControl.Console.Services;
 
 public sealed record NodeInfo(string NodeId, string Peer, DateTimeOffset ConnectedAtUtc, DateTimeOffset LastSeenUtc, NodeStatus? LastStatus);
 
+/// <summary>Why the Console ended a node's gRPC stream on its own.</summary>
+public enum SessionCloseReason
+{
+    /// <summary>No status within the stale timeout; <see cref="StaleSessionSweeper"/> broadcasts, logs and clears worker states.</summary>
+    Stale,
+    /// <summary>A command could not be written to the stream; the gRPC call broadcasts, logs and clears worker states.</summary>
+    CommandWriteFailed,
+}
+
+/// <summary>
+/// Lets <see cref="NodeSessionManager"/> end a gRPC call it has dropped, and tells the call why.
+/// Owned and disposed by the call; read with <see cref="Token"/>.
+/// </summary>
+public sealed class SessionCloser : IDisposable
+{
+    private readonly CancellationTokenSource _cts;
+    private int _reason = -1;
+
+    /// <param name="callToken">Cancelled when the client goes away; <see cref="Token"/> is cancelled then too.</param>
+    public SessionCloser(CancellationToken callToken = default)
+    {
+        _cts = CancellationTokenSource.CreateLinkedTokenSource(callToken);
+    }
+
+    public CancellationToken Token => _cts.Token;
+
+    /// <summary>Set when the Console closed the session; null if it did not (the client went away or the call is still open).</summary>
+    public SessionCloseReason? Reason => Volatile.Read(ref _reason) is var r and >= 0 ? (SessionCloseReason)r : null;
+
+    /// <summary>Records the reason (the first one wins) before cancelling, so the call sees it once its read is cancelled.</summary>
+    public void Close(SessionCloseReason reason)
+    {
+        Interlocked.CompareExchange(ref _reason, (int)reason, -1);
+        try { _cts.Cancel(); }
+        catch (ObjectDisposedException) { /* the call has already ended */ }
+    }
+
+    public void Dispose() => _cts.Dispose();
+}
+
 public class NodeSessionManager
 {
     private sealed class Session
@@ -17,14 +57,10 @@ public class NodeSessionManager
         public SemaphoreSlim WriteLock { get; } = new(1, 1);
         public NodeStatus? LastStatus { get; set; }
         public DateTimeOffset LastSeenUtc { get; set; }
-        /// <summary>Owned by the gRPC call; cancelled here to end a stream the Console has declared dead.</summary>
-        public CancellationTokenSource? Closer { get; init; }
+        /// <summary>Owned by the gRPC call; closed here to end a stream the Console has declared dead.</summary>
+        public SessionCloser? Closer { get; init; }
 
-        public void Close()
-        {
-            try { Closer?.Cancel(); }
-            catch (ObjectDisposedException) { /* the call has already ended */ }
-        }
+        public void Close(SessionCloseReason reason) => Closer?.Close(reason);
     }
 
     private readonly ConcurrentDictionary<string, Session> _sessions = new();
@@ -37,10 +73,11 @@ public class NodeSessionManager
 
     /// <summary>Registers a node session. Returns the peer of a session that was replaced, if any (used to detect impersonation / duplicate ids).</summary>
     /// <param name="closer">
-    /// Cancelled when the sweeper drops the session as stale (see <see cref="RemoveStaleNodes"/>).
+    /// Closed when the session is dropped as stale (see <see cref="RemoveStaleNodes"/>) or because a command write failed
+    /// (see <see cref="SendCommandAsync"/>), with the reason recorded on it.
     /// The gRPC call should read with its token so it ends and the Host reconnects. The caller owns and disposes it.
     /// </param>
-    public string? Register(string nodeId, IServerStreamWriter<ControlCommand> writer, string peer = "unknown", CancellationTokenSource? closer = null)
+    public string? Register(string nodeId, IServerStreamWriter<ControlCommand> writer, string peer = "unknown", SessionCloser? closer = null)
     {
         var now = _time.GetUtcNow();
         var session = new Session { Writer = writer, Peer = peer, ConnectedAtUtc = now, LastSeenUtc = now, Closer = closer };
@@ -88,7 +125,9 @@ public class NodeSessionManager
         }
         catch
         {
-            Unregister(nodeId, session.Writer);
+            // The stream is broken: drop the node and end its call, so the Host reconnects with a fresh session
+            // instead of streaming status nobody tracks. The call tells the UI and the event log.
+            if (Unregister(nodeId, session.Writer)) session.Close(SessionCloseReason.CommandWriteFailed);
             return false;
         }
         finally
@@ -130,7 +169,7 @@ public class NodeSessionManager
         {
             if (kv.Value.LastSeenUtc < cutoff && _sessions.TryRemove(kv))
             {
-                kv.Value.Close();
+                kv.Value.Close(SessionCloseReason.Stale);
                 stale.Add(kv.Key);
             }
         }

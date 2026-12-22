@@ -64,8 +64,8 @@ graph TB
 ### 2.1 SkiJobControl.Console（中央控制台）
 | 組件 | 職責 |
 |---|---|
-| `JobControlServiceImplementation` | gRPC `OpenSession` 雙向流；第一筆狀態綁定 NodeId，之後拒絕變更，記錄 peer 變化；會話被判定逾時後以 `Unavailable` 結束該串流 |
-| `NodeSessionManager` | 節點會話表（peer、連線/最後回報時間、最新狀態），序列化寫入、過期清理（同時取消該會話的 `CancellationTokenSource` 以關閉串流） |
+| `JobControlServiceImplementation` | gRPC `OpenSession` 雙向流；第一筆狀態綁定 NodeId，之後拒絕變更，記錄 peer 變化；會話被判定逾時或指令寫入失敗後以 `Unavailable` 結束該串流；寫入失敗時由此廣播 `NodeDisconnected`、寫入系統事件 Log 並清除 Worker 狀態（逾時則由 `StaleSessionSweeper` 處理，不重複記錄） |
+| `NodeSessionManager` | 節點會話表（peer、連線/最後回報時間、最新狀態），序列化寫入、過期清理；過期或指令寫入失敗而移除節點時，透過該會話的 `SessionCloser` 記錄原因（`Stale` / `CommandWriteFailed`）並關閉串流 |
 | `StaleSessionSweeper` | 定期移除超過 `Console:StaleNodeTimeoutSeconds` 未回報的節點、關閉其 gRPC 串流，廣播 `NodeDisconnected` 並寫入系統事件 Log；Host 恢復後（例如 VM 暫停結束、長時間 GC）會看到串流中斷，經既有退避流程重新連線並重新註冊，不會在原串流上「復活」 |
 | `WorkerStateTracker` | 記錄每個 Worker 最後回報的狀態，讓系統事件 Log 只寫入變化；節點斷線或逾時時清除 |
 | `INodeStatusBroadcaster` | SignalR 廣播抽象；群組 `nodes:all`、`node:{id}`；事件 `UpdateNodeStatus`、`NodeDisconnected` |
@@ -201,6 +201,7 @@ Console 將操作與叢集事件推送到 Web UI 下方的「系統事件 Log」
 | 來源 | 事件 | 等級 |
 |---|---|---|
 | `JobControlServiceImplementation` | `Node connected: {id}` / `Node disconnected: {id}`（gRPC 串流結束時） | info / warn |
+| `JobControlServiceImplementation` | `Node disconnected (command write failed): {id}`（送出指令時寫入串流失敗；節點被移除、串流關閉） | warn |
 | `JobControlServiceImplementation` | `{node} Worker {pid} => {status} (Job: {id})`，僅在狀態或任務變化時寫入（`WorkerStateTracker` 以節點 + PID 去重） | info |
 | `StaleSessionSweeper` | `Node timed out (no status for {n}s), removed: {id}`（串流仍開著但停止回報，例如 Host 當機或網路半斷；同時關閉該串流） | warn |
 | `JobControlServiceImplementation` | `Session error on node {id}: ...` | error |
@@ -209,7 +210,7 @@ Console 將操作與叢集事件推送到 Web UI 下方的「系統事件 Log」
 
 Web UI 另會寫入本機事件（SignalR 連線成功/中斷/重連、產生 Job 結果）。
 節點斷線或逾時移除時會清除其 Worker 狀態，因此重新連線後會再次記錄各 Worker 的狀態。
-逾時移除的節點其 gRPC 串流會被關閉（`Unavailable`）；Host 恢復後重新連線，會再出現 `Node connected: {id}`。
+逾時移除或指令寫入失敗的節點其 gRPC 串流會被關閉（`Unavailable`）；Host 經退避流程重新連線後，會再出現 `Node connected: {id}`。每次移除只記錄一筆事件（逾時：`Node timed out ...`；寫入失敗：`Node disconnected (command write failed): ...`）。
 
 ## 4. 安全
 * 單一共用 API Key（`Security:ApiKey` / `Host:ApiKey`）保護 REST、SignalR、gRPC；比較使用 `FixedTimeEquals`；無效 Key 會以來源 IP 記錄警告。
