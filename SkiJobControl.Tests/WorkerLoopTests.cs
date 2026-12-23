@@ -14,7 +14,7 @@ public class WorkerLoopTests : IDisposable
     private readonly string _file = Path.Combine(Path.GetTempPath(), $"worker_loop_{Guid.NewGuid():N}.json");
     private readonly FileJobRepository _repo;
     private readonly ChannelTextReader _stdin = new();
-    private readonly StringWriter _stdout = new();
+    private readonly LockedStringWriter _stdout = new();
 
     public WorkerLoopTests()
     {
@@ -37,10 +37,10 @@ public class WorkerLoopTests : IDisposable
     public async Task StartJob_RunsHandler_ReportsProgress_AndCompletesJob()
     {
         await _repo.EnqueueJobAsync(new Job { JobId = "J1", JobType = "noop" });
-        await _repo.DequeueJobAsync("host", TimeSpan.FromMinutes(1));
+        var executionId = await ClaimAsync();
         var (_, run, _) = Start(new JobHandlerRegistry().Register("noop", new NoopHandler()));
 
-        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.StartJob("J1")));
+        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.StartJob("J1", executionId)));
         await WaitUntil(() => Messages().Any(m => m.Type is WorkerProtocol.MsgJobFinished or WorkerProtocol.MsgJobFailed));
         _stdin.Write(WorkerProtocol.Encode(WorkerCommand.Terminate));
         await run;
@@ -54,9 +54,10 @@ public class WorkerLoopTests : IDisposable
     public async Task HandlerException_FailsJob_WithErrorMessage()
     {
         await _repo.EnqueueJobAsync(new Job { JobId = "J1", JobType = "sim", Payload = "{\"durationMs\":0,\"steps\":1,\"fail\":true}", MaxRetries = 0 });
+        var executionId = await ClaimAsync();
         var (_, run, _) = Start(new JobHandlerRegistry().Register("sim", new SimulatedWorkHandler(0)));
 
-        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.StartJob("J1")));
+        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.StartJob("J1", executionId)));
         await WaitUntil(() => Messages().Any(m => m.Type is WorkerProtocol.MsgJobFinished or WorkerProtocol.MsgJobFailed));
         _stdin.Write(WorkerProtocol.Encode(WorkerCommand.Terminate));
         await run;
@@ -70,9 +71,10 @@ public class WorkerLoopTests : IDisposable
     public async Task UnknownJobType_WithoutFallback_FailsJob()
     {
         await _repo.EnqueueJobAsync(new Job { JobId = "J1", JobType = "mystery" });
+        var executionId = await ClaimAsync();
         var (_, run, _) = Start(new JobHandlerRegistry());
 
-        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.StartJob("J1")));
+        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.StartJob("J1", executionId)));
         await WaitUntil(() => Messages().Any(m => m.Type is WorkerProtocol.MsgJobFinished or WorkerProtocol.MsgJobFailed));
         _stdin.Write(WorkerProtocol.Encode(WorkerCommand.Terminate));
         await run;
@@ -85,11 +87,12 @@ public class WorkerLoopTests : IDisposable
     public async Task CancelJob_StopsRunningJob_AndReportsCancelled()
     {
         await _repo.EnqueueJobAsync(new Job { JobId = "J1", JobType = "slow", Payload = "{\"durationMs\":60000,\"steps\":60}" });
+        var executionId = await ClaimAsync();
         var (_, run, _) = Start(new JobHandlerRegistry().Register("slow", new SimulatedWorkHandler()));
 
-        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.StartJob("J1")));
+        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.StartJob("J1", executionId)));
         await WaitUntil(() => Messages().Any(m => m.Type == WorkerProtocol.MsgJobStarted));
-        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.CancelJob("J1")));
+        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.CancelJob("J1", executionId)));
         await WaitUntil(() => Messages().Any(m => m.Type == WorkerProtocol.MsgJobFailed));
         _stdin.Write(WorkerProtocol.Encode(WorkerCommand.Terminate));
         await run;
@@ -101,12 +104,13 @@ public class WorkerLoopTests : IDisposable
     public async Task SecondStartJob_WhileBusy_IsRejected()
     {
         await _repo.EnqueueJobAsync(new Job { JobId = "J1", JobType = "slow", Payload = "{\"durationMs\":60000,\"steps\":60}" });
+        var executionId = await ClaimAsync();
         await _repo.EnqueueJobAsync(new Job { JobId = "J2", JobType = "slow" });
         var (_, run, _) = Start(new JobHandlerRegistry().Register("slow", new SimulatedWorkHandler()));
 
-        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.StartJob("J1")));
+        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.StartJob("J1", executionId)));
         await WaitUntil(() => Messages().Any(m => m.Type == WorkerProtocol.MsgJobStarted));
-        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.StartJob("J2")));
+        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.StartJob("J2", "E2")));
         await WaitUntil(() => Messages().Any(m => m.Type == WorkerProtocol.MsgJobFailed && m.JobId == "J2"));
         _stdin.Write(WorkerProtocol.Encode(WorkerCommand.Terminate));
         await run;
@@ -126,6 +130,86 @@ public class WorkerLoopTests : IDisposable
         Assert.Equal([WorkerProtocol.MsgReady, WorkerProtocol.MsgExiting], Messages().Select(m => m.Type));
     }
 
+    [Fact]
+    public async Task StartJob_ForAnExecutionThatNoLongerOwnsTheJob_DoesNoWork()
+    {
+        await _repo.EnqueueJobAsync(new Job { JobId = "J1", JobType = "noop" });
+        var owner = await ClaimAsync();
+        var (_, run, _) = Start(new JobHandlerRegistry().Register("noop", new NoopHandler()));
+
+        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.StartJob("J1", "stale")));
+        await WaitUntil(() => Messages().Any(m => m.Type == WorkerProtocol.MsgJobFailed));
+        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.Terminate));
+        await run;
+
+        Assert.DoesNotContain(Messages(), m => m.Type == WorkerProtocol.MsgProgress);
+        Assert.True((await _repo.GetJobByIdAsync("J1"))!.IsOwnedBy(owner));
+    }
+
+    [Theory]
+    [InlineData(false)] // the stale execution is cancelled by its Host
+    [InlineData(true)]  // the stale execution runs to the end
+    public async Task ExecutionThatLosesItsLease_LeavesTheNewOwnersJobAlone(bool runToEnd)
+    {
+        await _repo.EnqueueJobAsync(new Job { JobId = "J1", JobType = "gate", MaxRetries = 0 });
+        var stale = await ClaimAsync(TimeSpan.FromSeconds(-1)); // already expired
+        var gate = new GateHandler();
+        var (_, run, _) = Start(new JobHandlerRegistry().Register("gate", gate));
+        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.StartJob("J1", stale)));
+        await gate.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(1, await _repo.ReclaimExpiredLeasesAsync());
+        Assert.True(await _repo.RequeueFailedJobAsync("J1"));
+        var owner = await ClaimAsync();
+
+        if (runToEnd) gate.Release.SetResult();
+        else _stdin.Write(WorkerProtocol.Encode(WorkerCommand.CancelJob("J1", stale)));
+        await WaitUntil(() => Messages().Any(m => m.Type is WorkerProtocol.MsgJobFinished or WorkerProtocol.MsgJobFailed));
+        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.Terminate));
+        await run;
+
+        Assert.StartsWith(WorkerLoop.LeaseLostError, Messages().Single(m => m.Type == WorkerProtocol.MsgJobFailed).Error);
+        Assert.True((await _repo.GetJobByIdAsync("J1"))!.IsOwnedBy(owner));
+    }
+
+    [Fact]
+    public async Task CancelJob_ForAnotherExecution_IsIgnored()
+    {
+        await _repo.EnqueueJobAsync(new Job { JobId = "J1", JobType = "gate" });
+        var executionId = await ClaimAsync();
+        var gate = new GateHandler();
+        var (_, run, _) = Start(new JobHandlerRegistry().Register("gate", gate));
+
+        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.StartJob("J1", executionId)));
+        await gate.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.CancelJob("J1", "older")));
+        // Commands are handled in order: once this one is rejected, the cancel has been processed.
+        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.StartJob("J2", "E2")));
+        await WaitUntil(() => Messages().Any(m => m.JobId == "J2"));
+        gate.Release.SetResult();
+        await WaitUntil(() => Messages().Any(m => m.JobId == "J1" && m.Type is WorkerProtocol.MsgJobFinished or WorkerProtocol.MsgJobFailed));
+        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.Terminate));
+        await run;
+
+        Assert.Equal(JobStatus.Succeeded, (await _repo.GetJobByIdAsync("J1"))!.Status);
+    }
+
+    private async Task<string> ClaimAsync(TimeSpan? lease = null) =>
+        (await _repo.DequeueJobAsync("host", lease ?? TimeSpan.FromMinutes(1)))!.ExecutionId!;
+
+    /// <summary>Signals when it starts, then runs until released or cancelled.</summary>
+    private sealed class GateHandler : IJobHandler
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task ExecuteAsync(JobContext context, CancellationToken ct)
+        {
+            Started.SetResult();
+            await Release.Task.WaitAsync(ct);
+        }
+    }
+
     private static async Task WaitUntil(Func<bool> condition, int timeoutMs = 10000)
     {
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
@@ -139,6 +223,22 @@ public class WorkerLoopTests : IDisposable
     public void Dispose()
     {
         if (File.Exists(_file)) File.Delete(_file);
+    }
+
+    /// <summary>The loop writes lines while the test polls <see cref="ToString"/>; StringWriter alone is not thread-safe.</summary>
+    private sealed class LockedStringWriter : StringWriter
+    {
+        private readonly object _lock = new();
+
+        public override void WriteLine(string? value)
+        {
+            lock (_lock) base.WriteLine(value);
+        }
+
+        public override string ToString()
+        {
+            lock (_lock) return base.ToString();
+        }
     }
 
     /// <summary>TextReader fed from a channel, so tests can push stdin lines while the loop is running.</summary>

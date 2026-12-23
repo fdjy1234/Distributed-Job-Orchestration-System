@@ -13,8 +13,11 @@ public class OracleJobRepository : IJobRepository
 {
     private const string SelectColumns = @"
         job_id AS JobId, job_type AS JobType, payload AS Payload, status AS Status, priority AS Priority,
-        scheduled_at AS ScheduledAtUtc, worker_id AS WorkerId, lease_expire AS LeaseExpireUtc,
+        scheduled_at AS ScheduledAtUtc, worker_id AS WorkerId, execution_id AS ExecutionId, lease_expire AS LeaseExpireUtc,
         retry_count AS RetryCount, max_retries AS MaxRetries, last_error AS LastError, update_time AS UpdateTimeUtc";
+
+    // Fences off executions that lost their lease. A NULL execution_id (or a NULL parameter) never matches.
+    private const string OwnedByExecution = "job_id = :jobId AND execution_id = :executionId AND status = 1";
 
     private readonly string _connectionString;
 
@@ -59,17 +62,19 @@ public class OracleJobRepository : IJobRepository
             if (job is not null)
             {
                 var leaseExpire = DateTime.UtcNow + leaseDuration;
+                var executionId = Job.NewExecutionId();
                 const string updateSql = @"
                     UPDATE jobs
-                    SET status = :processing, worker_id = :workerId, lease_expire = :leaseExpire,
+                    SET status = :processing, worker_id = :workerId, execution_id = :executionId, lease_expire = :leaseExpire,
                         update_time = SYS_EXTRACT_UTC(SYSTIMESTAMP)
                     WHERE job_id = :jobId";
                 await connection.ExecuteAsync(new CommandDefinition(updateSql,
-                    new { processing = (int)JobStatus.Processing, workerId, leaseExpire, jobId = job.JobId },
+                    new { processing = (int)JobStatus.Processing, workerId, executionId, leaseExpire, jobId = job.JobId },
                     transaction, cancellationToken: ct));
 
                 job.Status = JobStatus.Processing;
                 job.WorkerId = workerId;
+                job.ExecutionId = executionId;
                 job.LeaseExpireUtc = leaseExpire;
             }
 
@@ -83,40 +88,48 @@ public class OracleJobRepository : IJobRepository
         }
     }
 
-    public async Task<bool> RenewLeaseAsync(string jobId, string workerId, TimeSpan leaseDuration, CancellationToken ct = default)
+    public async Task<bool> RenewLeaseAsync(string jobId, string executionId, TimeSpan leaseDuration, CancellationToken ct = default)
     {
         using var connection = await OpenAsync(ct);
-        const string sql = @"
-            UPDATE jobs SET lease_expire = :leaseExpire
-            WHERE job_id = :jobId AND worker_id = :workerId AND status = :processing";
-        var rows = await connection.ExecuteAsync(new CommandDefinition(sql,
-            new { leaseExpire = DateTime.UtcNow + leaseDuration, jobId, workerId, processing = (int)JobStatus.Processing },
-            cancellationToken: ct));
-        return rows > 0;
+        const string sql = $"UPDATE jobs SET lease_expire = :leaseExpire WHERE {OwnedByExecution}";
+        return await connection.ExecuteAsync(new CommandDefinition(sql,
+            new { leaseExpire = DateTime.UtcNow + leaseDuration, jobId, executionId }, cancellationToken: ct)) == 1;
     }
 
-    public async Task CompleteJobAsync(string jobId, CancellationToken ct = default)
+    public async Task<bool> CompleteJobAsync(string jobId, string executionId, CancellationToken ct = default)
     {
         using var connection = await OpenAsync(ct);
-        const string sql = @"
-            UPDATE jobs SET status = :succeeded, lease_expire = NULL, last_error = NULL,
+        const string sql = $@"
+            UPDATE jobs SET status = :succeeded, execution_id = NULL, lease_expire = NULL, last_error = NULL,
                             update_time = SYS_EXTRACT_UTC(SYSTIMESTAMP)
-            WHERE job_id = :jobId";
-        await connection.ExecuteAsync(new CommandDefinition(sql, new { succeeded = (int)JobStatus.Succeeded, jobId }, cancellationToken: ct));
+            WHERE {OwnedByExecution}";
+        return await connection.ExecuteAsync(new CommandDefinition(sql,
+            new { succeeded = (int)JobStatus.Succeeded, jobId, executionId }, cancellationToken: ct)) == 1;
     }
 
-    public async Task<JobStatus> FailJobAsync(string jobId, string? error, CancellationToken ct = default)
+    public async Task<bool> AbortJobAsync(string jobId, string executionId, string? error, CancellationToken ct = default)
+    {
+        using var connection = await OpenAsync(ct);
+        const string sql = $@"
+            UPDATE jobs SET status = :failed, execution_id = NULL, lease_expire = NULL, last_error = :error,
+                            update_time = SYS_EXTRACT_UTC(SYSTIMESTAMP)
+            WHERE {OwnedByExecution}";
+        return await connection.ExecuteAsync(new CommandDefinition(sql,
+            new { failed = (int)JobStatus.Failed, error, jobId, executionId }, cancellationToken: ct)) == 1;
+    }
+
+    public async Task<JobStatus?> FailJobAsync(string jobId, string executionId, string? error, CancellationToken ct = default)
     {
         using var connection = await OpenAsync(ct);
         using var transaction = connection.BeginTransaction(IsolationLevel.ReadCommitted);
         try
         {
             var job = await connection.QueryFirstOrDefaultAsync<Job>(new CommandDefinition(
-                $"SELECT {SelectColumns} FROM jobs WHERE job_id = :jobId FOR UPDATE", new { jobId }, transaction, cancellationToken: ct));
+                $"SELECT {SelectColumns} FROM jobs WHERE {OwnedByExecution} FOR UPDATE", new { jobId, executionId }, transaction, cancellationToken: ct));
             if (job is null)
             {
                 await transaction.RollbackAsync(ct);
-                return JobStatus.Failed;
+                return null;
             }
 
             var status = JobRetryPolicy.ApplyFailure(job, error, DateTime.UtcNow);
@@ -158,25 +171,12 @@ public class OracleJobRepository : IJobRepository
         }
     }
 
-    public async Task UpdateJobStatusAsync(string jobId, JobStatus status, string? workerId = null, CancellationToken ct = default)
-    {
-        using var connection = await OpenAsync(ct);
-        const string sql = @"
-            UPDATE jobs
-            SET status = :status,
-                worker_id = COALESCE(:workerId, worker_id),
-                lease_expire = CASE WHEN :status IN (2, 9) THEN NULL ELSE lease_expire END,
-                update_time = SYS_EXTRACT_UTC(SYSTIMESTAMP)
-            WHERE job_id = :jobId";
-        await connection.ExecuteAsync(new CommandDefinition(sql, new { status = (int)status, workerId, jobId }, cancellationToken: ct));
-    }
-
     public async Task<bool> RequeueFailedJobAsync(string jobId, CancellationToken ct = default)
     {
         using var connection = await OpenAsync(ct);
         const string sql = @"
             UPDATE jobs
-            SET status = 0, retry_count = 0, scheduled_at = NULL, worker_id = NULL, lease_expire = NULL,
+            SET status = 0, retry_count = 0, scheduled_at = NULL, worker_id = NULL, execution_id = NULL, lease_expire = NULL,
                 update_time = SYS_EXTRACT_UTC(SYSTIMESTAMP)
             WHERE job_id = :jobId AND status = 9";
         return await connection.ExecuteAsync(new CommandDefinition(sql, new { jobId }, cancellationToken: ct)) == 1;
@@ -237,7 +237,7 @@ public class OracleJobRepository : IJobRepository
 
     private const string UpdateFromJobSql = @"
         UPDATE jobs
-        SET status = :Status, worker_id = :WorkerId, lease_expire = :LeaseExpireUtc, retry_count = :RetryCount,
+        SET status = :Status, worker_id = :WorkerId, execution_id = :ExecutionId, lease_expire = :LeaseExpireUtc, retry_count = :RetryCount,
             scheduled_at = :ScheduledAtUtc, last_error = :LastError, update_time = :UpdateTimeUtc
         WHERE job_id = :JobId";
 
@@ -245,6 +245,7 @@ public class OracleJobRepository : IJobRepository
     {
         Status = (int)job.Status,
         job.WorkerId,
+        job.ExecutionId,
         job.LeaseExpireUtc,
         job.RetryCount,
         job.ScheduledAtUtc,

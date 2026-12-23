@@ -130,30 +130,35 @@ public class FileJobRepository : IJobRepository
 
             job.Status = JobStatus.Processing;
             job.WorkerId = workerId;
+            job.ExecutionId = Job.NewExecutionId();
             job.LeaseExpireUtc = now + leaseDuration;
             job.UpdateTimeUtc = now;
             return (job, true);
         });
     }
 
-    public Task<bool> RenewLeaseAsync(string jobId, string workerId, TimeSpan leaseDuration, CancellationToken ct = default)
+    public Task<bool> RenewLeaseAsync(string jobId, string executionId, TimeSpan leaseDuration, CancellationToken ct = default)
     {
         return RunLocked(jobs =>
         {
-            var job = jobs.FirstOrDefault(j => j.JobId == jobId);
-            if (job is null || job.Status != JobStatus.Processing || job.WorkerId != workerId) return (false, false);
+            var job = FindOwned(jobs, jobId, executionId);
+            if (job is null) return (false, false);
             job.LeaseExpireUtc = NowUtc + leaseDuration;
             return (true, true);
         });
     }
 
-    public Task CompleteJobAsync(string jobId, CancellationToken ct = default)
+    private static Job? FindOwned(List<Job> jobs, string jobId, string executionId) =>
+        jobs.FirstOrDefault(j => j.JobId == jobId && j.IsOwnedBy(executionId));
+
+    public Task<bool> CompleteJobAsync(string jobId, string executionId, CancellationToken ct = default)
     {
         return RunLocked(jobs =>
         {
-            var job = jobs.FirstOrDefault(j => j.JobId == jobId);
+            var job = FindOwned(jobs, jobId, executionId);
             if (job is null) return (false, false);
             job.Status = JobStatus.Succeeded;
+            job.ExecutionId = null;
             job.LeaseExpireUtc = null;
             job.LastError = null;
             job.UpdateTimeUtc = NowUtc;
@@ -161,13 +166,28 @@ public class FileJobRepository : IJobRepository
         });
     }
 
-    public Task<JobStatus> FailJobAsync(string jobId, string? error, CancellationToken ct = default)
+    public Task<JobStatus?> FailJobAsync(string jobId, string executionId, string? error, CancellationToken ct = default)
+    {
+        return RunLocked<JobStatus?>(jobs =>
+        {
+            var job = FindOwned(jobs, jobId, executionId);
+            if (job is null) return (null, false);
+            return (JobRetryPolicy.ApplyFailure(job, error, NowUtc), true);
+        });
+    }
+
+    public Task<bool> AbortJobAsync(string jobId, string executionId, string? error, CancellationToken ct = default)
     {
         return RunLocked(jobs =>
         {
-            var job = jobs.FirstOrDefault(j => j.JobId == jobId);
-            if (job is null) return (JobStatus.Failed, false);
-            return (JobRetryPolicy.ApplyFailure(job, error, NowUtc), true);
+            var job = FindOwned(jobs, jobId, executionId);
+            if (job is null) return (false, false);
+            job.Status = JobStatus.Failed;
+            job.ExecutionId = null;
+            job.LeaseExpireUtc = null;
+            job.LastError = error;
+            job.UpdateTimeUtc = NowUtc;
+            return (true, true);
         });
     }
 
@@ -186,20 +206,6 @@ public class FileJobRepository : IJobRepository
         });
     }
 
-    public Task UpdateJobStatusAsync(string jobId, JobStatus status, string? workerId = null, CancellationToken ct = default)
-    {
-        return RunLocked(jobs =>
-        {
-            var job = jobs.FirstOrDefault(j => j.JobId == jobId);
-            if (job is null) return (false, false);
-            job.Status = status;
-            if (workerId is not null) job.WorkerId = workerId;
-            if (status.IsTerminal()) job.LeaseExpireUtc = null;
-            job.UpdateTimeUtc = NowUtc;
-            return (true, true);
-        });
-    }
-
     public Task<bool> RequeueFailedJobAsync(string jobId, CancellationToken ct = default)
     {
         return RunLocked(jobs =>
@@ -210,6 +216,7 @@ public class FileJobRepository : IJobRepository
             job.RetryCount = 0;
             job.ScheduledAtUtc = null;
             job.WorkerId = null;
+            job.ExecutionId = null;
             job.LeaseExpireUtc = null;
             job.UpdateTimeUtc = NowUtc;
             return (true, true);
@@ -229,6 +236,7 @@ public class FileJobRepository : IJobRepository
             if (jobs.Any(j => j.JobId == job.JobId)) throw new InvalidOperationException($"Job {job.JobId} already exists");
             job.Status = JobStatus.Pending;
             job.WorkerId = null;
+            job.ExecutionId = null;
             job.LeaseExpireUtc = null;
             job.UpdateTimeUtc = NowUtc;
             jobs.Add(job);

@@ -11,6 +11,8 @@ namespace SkiJobControl.Worker;
 /// </summary>
 public sealed class WorkerLoop
 {
+    public const string LeaseLostError = "Lease lost; result discarded";
+
     private readonly IJobRepository _repository;
     private readonly JobHandlerRegistry _handlers;
     private readonly TextReader _input;
@@ -20,6 +22,7 @@ public sealed class WorkerLoop
     private CancellationTokenSource? _jobCts;
     private Task? _jobTask;
     private string? _currentJobId;
+    private string? _currentExecutionId;
 
     public WorkerLoop(IJobRepository repository, JobHandlerRegistry handlers, TextReader input, TextWriter output)
     {
@@ -44,10 +47,11 @@ public sealed class WorkerLoop
                 switch (command.Type)
                 {
                     case WorkerProtocol.CmdStartJob when command.JobId is { Length: > 0 } jobId:
-                        StartJob(jobId, shutdownToken);
+                        StartJob(jobId, command.ExecutionId ?? "", shutdownToken);
                         break;
                     case WorkerProtocol.CmdCancelJob:
-                        if (command.JobId is null || command.JobId == _currentJobId) _jobCts?.Cancel();
+                        // Matched by execution: a late cancel must not stop a newer execution of the same job.
+                        if (command.ExecutionId is not null && command.ExecutionId == _currentExecutionId) _jobCts?.Cancel();
                         break;
                     case WorkerProtocol.CmdTerminate:
                         _jobCts?.Cancel();
@@ -65,7 +69,7 @@ public sealed class WorkerLoop
         }
     }
 
-    private void StartJob(string jobId, CancellationToken shutdownToken)
+    private void StartJob(string jobId, string executionId, CancellationToken shutdownToken)
     {
         if (_jobTask is { IsCompleted: false })
         {
@@ -74,8 +78,9 @@ public sealed class WorkerLoop
         }
 
         _currentJobId = jobId;
+        _currentExecutionId = executionId;
         _jobCts = CancellationTokenSource.CreateLinkedTokenSource(shutdownToken);
-        _jobTask = ExecuteJobAsync(jobId, _jobCts.Token);
+        _jobTask = ExecuteJobAsync(jobId, executionId, _jobCts.Token);
     }
 
     private async Task AwaitJobAsync()
@@ -84,13 +89,18 @@ public sealed class WorkerLoop
         try { await _jobTask; } catch { /* reported inside ExecuteJobAsync */ }
     }
 
-    private async Task ExecuteJobAsync(string jobId, CancellationToken ct)
+    private async Task ExecuteJobAsync(string jobId, string executionId, CancellationToken ct)
     {
         Send(WorkerMessage.JobStarted(jobId));
         try
         {
             var job = await _repository.GetJobByIdAsync(jobId, ct)
                       ?? throw new InvalidOperationException($"Job {jobId} not found");
+            if (!job.IsOwnedBy(executionId))
+            {
+                Send(WorkerMessage.JobFailed(jobId, LeaseLostError)); // reassigned before we started; do no work
+                return;
+            }
 
             var handler = _handlers.Resolve(job.JobType)
                           ?? throw new InvalidOperationException($"No handler registered for job type '{job.JobType}'");
@@ -99,15 +109,19 @@ public sealed class WorkerLoop
             var progress = new SyncProgress(p => Send(WorkerMessage.ProgressOf(jobId, p)));
             await handler.ExecuteAsync(new JobContext(job, progress), ct);
 
-            await _repository.CompleteJobAsync(jobId, CancellationToken.None);
-            Send(WorkerMessage.JobFinished(jobId));
+            var accepted = await _repository.CompleteJobAsync(jobId, executionId, CancellationToken.None);
+            Send(accepted ? WorkerMessage.JobFinished(jobId) : WorkerMessage.JobFailed(jobId, LeaseLostError));
         }
         catch (Exception ex)
         {
             var error = ex is OperationCanceledException ? "Cancelled" : ex.Message;
             try
             {
-                await _repository.FailJobAsync(jobId, error, CancellationToken.None);
+                // No effect when the lease was lost, so cancelling a stale execution never disturbs the new owner.
+                if (await _repository.FailJobAsync(jobId, executionId, error, CancellationToken.None) is null)
+                {
+                    error = $"{LeaseLostError} ({error})";
+                }
             }
             catch (Exception updateEx)
             {
@@ -118,6 +132,7 @@ public sealed class WorkerLoop
         finally
         {
             _currentJobId = null;
+            _currentExecutionId = null;
         }
     }
 

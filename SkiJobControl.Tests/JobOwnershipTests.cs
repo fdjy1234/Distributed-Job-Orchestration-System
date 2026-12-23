@@ -1,0 +1,125 @@
+using Dapper;
+using Oracle.ManagedDataAccess.Client;
+using SkiJobControl.Core.Models;
+using SkiJobControl.Core.Repositories;
+
+namespace SkiJobControl.Tests;
+
+/// <summary>
+/// Rules every <see cref="IJobRepository"/> must follow so that an execution that lost its lease cannot change
+/// a job that now belongs to somebody else. Run against the file store always, and against Oracle when configured.
+/// </summary>
+public abstract class JobOwnershipContract
+{
+    private static readonly TimeSpan Lease = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan AlreadyExpired = TimeSpan.FromMinutes(-1);
+
+    protected abstract IJobRepository Repo { get; }
+
+    /// <summary>The same node runs the job twice; the first execution lost its lease. NodeId alone cannot tell them apart.</summary>
+    private async Task<(string Stale, string Owner)> ReassignAsync()
+    {
+        await Repo.EnqueueJobAsync(new Job { JobId = "J", JobType = "noop", Payload = "{}", MaxRetries = 0 });
+        var stale = (await Repo.DequeueJobAsync("node-1", AlreadyExpired))!.ExecutionId!;
+        Assert.Equal(1, await Repo.ReclaimExpiredLeasesAsync());
+        Assert.True(await Repo.RequeueFailedJobAsync("J"));
+        var owner = (await Repo.DequeueJobAsync("node-1", Lease))!.ExecutionId!;
+        Assert.NotEqual(stale, owner);
+        return (stale, owner);
+    }
+
+    protected async Task StaleExecution_CannotChangeTheJobCore()
+    {
+        var (stale, owner) = await ReassignAsync();
+
+        foreach (var id in new[] { stale, "" })
+        {
+            Assert.False(await Repo.RenewLeaseAsync("J", id, Lease));
+            Assert.False(await Repo.CompleteJobAsync("J", id));
+            Assert.Null(await Repo.FailJobAsync("J", id, "Cancelled"));
+            Assert.False(await Repo.AbortJobAsync("J", id, "Terminated"));
+        }
+
+        var job = await Repo.GetJobByIdAsync("J");
+        Assert.True(job!.IsOwnedBy(owner));
+        Assert.Equal(0, job.RetryCount);
+        Assert.True(await Repo.RenewLeaseAsync("J", owner, Lease));
+        Assert.True(await Repo.CompleteJobAsync("J", owner));
+        Assert.Equal(JobStatus.Succeeded, (await Repo.GetJobByIdAsync("J"))!.Status);
+    }
+
+    protected async Task FinishedJob_CannotBeChangedByItsOwnExecutionCore()
+    {
+        await Repo.EnqueueJobAsync(new Job { JobId = "J", JobType = "noop", Payload = "{}" });
+        var id = (await Repo.DequeueJobAsync("node-1", Lease))!.ExecutionId!;
+        Assert.True(await Repo.CompleteJobAsync("J", id));
+
+        // e.g. the worker saved its result and then died before the Host read JobFinished
+        Assert.Null(await Repo.FailJobAsync("J", id, "Worker process exited unexpectedly"));
+        Assert.False(await Repo.AbortJobAsync("J", id, "Terminated by operator"));
+        Assert.Equal(JobStatus.Succeeded, (await Repo.GetJobByIdAsync("J"))!.Status);
+    }
+
+    protected async Task Owner_CanFailWithRetry_AndAbortWithoutRetryCore()
+    {
+        await Repo.EnqueueJobAsync(new Job { JobId = "RETRY", JobType = "noop", Payload = "{}", MaxRetries = 1 });
+        var first = await Repo.DequeueJobAsync("node-1", Lease);
+        Assert.Equal(JobStatus.Pending, await Repo.FailJobAsync("RETRY", first!.ExecutionId!, "boom"));
+        Assert.Null((await Repo.GetJobByIdAsync("RETRY"))!.ExecutionId);
+
+        await Repo.EnqueueJobAsync(new Job { JobId = "ABORT", JobType = "noop", Payload = "{}", MaxRetries = 5 });
+        var second = await Repo.DequeueJobAsync("node-1", Lease); // RETRY is still backing off
+        Assert.Equal("ABORT", second!.JobId);
+        Assert.True(await Repo.AbortJobAsync("ABORT", second.ExecutionId!, "Terminated by operator"));
+        var aborted = await Repo.GetJobByIdAsync("ABORT");
+        Assert.Equal((JobStatus.Failed, "Terminated by operator"), (aborted!.Status, aborted.LastError));
+    }
+}
+
+public sealed class FileJobOwnershipTests : JobOwnershipContract, IDisposable
+{
+    private readonly string _file = Path.Combine(Path.GetTempPath(), $"ownership_{Guid.NewGuid():N}.json");
+
+    public FileJobOwnershipTests() => Repo = new FileJobRepository(_file, seedSampleJobs: false);
+
+    protected override IJobRepository Repo { get; }
+
+    [Fact] public Task StaleExecution_CannotChangeTheJob() => StaleExecution_CannotChangeTheJobCore();
+    [Fact] public Task FinishedJob_CannotBeChangedByItsOwnExecution() => FinishedJob_CannotBeChangedByItsOwnExecutionCore();
+    [Fact] public Task Owner_CanFailWithRetry_AndAbortWithoutRetry() => Owner_CanFailWithRetry_AndAbortWithoutRetryCore();
+
+    public void Dispose() => File.Delete(_file);
+}
+
+/// <summary>
+/// Needs an Oracle database: set <see cref="OracleFactAttribute.EnvVar"/> to the connection string of an EMPTY TEST schema
+/// with <c>docs/sql/jobs_oracle.sql</c> applied. Every test deletes all rows of its <c>jobs</c> table.
+/// </summary>
+public sealed class OracleJobOwnershipTests : JobOwnershipContract
+{
+    private IJobRepository? _repo;
+
+    protected override IJobRepository Repo => _repo ??= Create();
+
+    private static OracleJobRepository Create()
+    {
+        var connectionString = Environment.GetEnvironmentVariable(OracleFactAttribute.EnvVar)!;
+        using var connection = new OracleConnection(connectionString);
+        connection.Execute("DELETE FROM jobs");
+        return new OracleJobRepository(connectionString);
+    }
+
+    [OracleFact] public Task StaleExecution_CannotChangeTheJob() => StaleExecution_CannotChangeTheJobCore();
+    [OracleFact] public Task FinishedJob_CannotBeChangedByItsOwnExecution() => FinishedJob_CannotBeChangedByItsOwnExecutionCore();
+    [OracleFact] public Task Owner_CanFailWithRetry_AndAbortWithoutRetry() => Owner_CanFailWithRetry_AndAbortWithoutRetryCore();
+}
+
+public sealed class OracleFactAttribute : FactAttribute
+{
+    public const string EnvVar = "SKIJOB_TEST_ORACLE";
+
+    public OracleFactAttribute()
+    {
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(EnvVar))) Skip = $"{EnvVar} is not set";
+    }
+}

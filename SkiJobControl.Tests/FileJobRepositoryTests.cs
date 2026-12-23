@@ -132,11 +132,11 @@ public class FileJobRepositoryTests : IDisposable
     {
         Seed(1);
         var repo = Repo();
-        await repo.DequeueJobAsync("w1", Lease);
+        var claimed = await repo.DequeueJobAsync("w1", Lease);
         _time.Advance(TimeSpan.FromSeconds(20));
 
         Assert.False(await repo.RenewLeaseAsync("TEST_001", "someone_else", Lease));
-        Assert.True(await repo.RenewLeaseAsync("TEST_001", "w1", Lease));
+        Assert.True(await repo.RenewLeaseAsync("TEST_001", claimed!.ExecutionId!, Lease));
 
         var job = await repo.GetJobByIdAsync("TEST_001");
         Assert.Equal(_time.GetUtcNow().UtcDateTime + Lease, job!.LeaseExpireUtc);
@@ -148,9 +148,16 @@ public class FileJobRepositoryTests : IDisposable
         Seed(new Job { JobId = "J", MaxRetries = 2 });
         var repo = Repo();
 
-        Assert.Equal(JobStatus.Pending, await repo.FailJobAsync("J", "boom"));
-        Assert.Equal(JobStatus.Pending, await repo.FailJobAsync("J", "boom"));
-        Assert.Equal(JobStatus.Failed, await repo.FailJobAsync("J", "boom"));
+        async Task<JobStatus?> RunAndFail()
+        {
+            _time.Advance(TimeSpan.FromMinutes(6)); // past the retry backoff
+            var claimed = await repo.DequeueJobAsync("w1", Lease);
+            return await repo.FailJobAsync("J", claimed!.ExecutionId!, "boom");
+        }
+
+        Assert.Equal(JobStatus.Pending, await RunAndFail());
+        Assert.Equal(JobStatus.Pending, await RunAndFail());
+        Assert.Equal(JobStatus.Failed, await RunAndFail());
 
         var job = await repo.GetJobByIdAsync("J");
         Assert.Equal(2, job!.RetryCount);
@@ -162,9 +169,9 @@ public class FileJobRepositoryTests : IDisposable
     {
         Seed(1);
         var repo = Repo();
-        await repo.DequeueJobAsync("w1", Lease);
+        var claimed = await repo.DequeueJobAsync("w1", Lease);
 
-        await repo.CompleteJobAsync("TEST_001");
+        Assert.True(await repo.CompleteJobAsync("TEST_001", claimed!.ExecutionId!));
         var job = await repo.GetJobByIdAsync("TEST_001");
 
         Assert.Equal(JobStatus.Succeeded, job!.Status);
@@ -185,19 +192,6 @@ public class FileJobRepositoryTests : IDisposable
         var stats = await repo.GetQueueStatsAsync();
         Assert.Equal(2, pending.Count);
         Assert.Equal(new QueueStats(2, 0, 0, 0), stats);
-    }
-
-    [Fact]
-    public async Task UpdateJobStatusAsync_ShouldPersist()
-    {
-        Seed(1);
-        var repo = Repo();
-
-        await repo.UpdateJobStatusAsync("TEST_001", JobStatus.Failed, "w1");
-        var job = await Repo().GetJobByIdAsync("TEST_001");
-
-        Assert.Equal(JobStatus.Failed, job!.Status);
-        Assert.Equal("w1", job.WorkerId);
     }
 
     public void Dispose()

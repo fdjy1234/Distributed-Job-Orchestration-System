@@ -24,14 +24,14 @@ public class JobDispatcherTests
     public async Task DispatchOnce_AssignsJob_WithConfiguredLease()
     {
         _pool.Setup(p => p.TryReserveIdleWorker()).Returns(42);
-        _pool.Setup(p => p.AssignJob(42, "J1")).Returns(true);
+        _pool.Setup(p => p.AssignJob(42, "J1", "E1")).Returns(true);
         _repo.Setup(r => r.DequeueJobAsync("node-1", TimeSpan.FromSeconds(45), It.IsAny<CancellationToken>()))
-             .ReturnsAsync(new Job { JobId = "J1" });
+             .ReturnsAsync(new Job { JobId = "J1", ExecutionId = "E1" });
 
         var assigned = await Create().DispatchOnceAsync(CancellationToken.None);
 
         Assert.True(assigned);
-        _pool.Verify(p => p.AssignJob(42, "J1"), Times.Once);
+        _pool.Verify(p => p.AssignJob(42, "J1", "E1"), Times.Once);
         _pool.Verify(p => p.ReleaseReservation(It.IsAny<int>()), Times.Never);
     }
 
@@ -59,12 +59,12 @@ public class JobDispatcherTests
     public async Task DispatchOnce_WhenAssignFails_FailsJobSoItIsRetried()
     {
         _pool.Setup(p => p.TryReserveIdleWorker()).Returns(7);
-        _pool.Setup(p => p.AssignJob(7, "J1")).Returns(false);
-        _repo.Setup(r => r.DequeueJobAsync(It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>())).ReturnsAsync(new Job { JobId = "J1" });
+        _pool.Setup(p => p.AssignJob(7, "J1", "E1")).Returns(false);
+        _repo.Setup(r => r.DequeueJobAsync(It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>())).ReturnsAsync(new Job { JobId = "J1", ExecutionId = "E1" });
 
         Assert.False(await Create().DispatchOnceAsync(CancellationToken.None));
         _pool.Verify(p => p.ReleaseReservation(7), Times.Once);
-        _repo.Verify(r => r.FailJobAsync("J1", It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+        _repo.Verify(r => r.FailJobAsync("J1", "E1", It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -104,26 +104,26 @@ public class JobMaintenanceTests
     });
 
     private JobMaintenance Create() => new(
-        _pool.Object, _repo.Object, _options, new NodeIdentity(_options),
+        _pool.Object, _repo.Object, _options,
         new HostMetrics(_pool.Object), NullLogger<JobMaintenance>.Instance, _time);
 
-    private static WorkerSnapshot Busy(int pid, string job) => new(pid, job, WorkerProcessManager.StatusRunning, DateTime.UtcNow, 10);
+    private static WorkerSnapshot Busy(int pid, string job) => new(pid, job, "E-" + job, WorkerProcessManager.StatusRunning, DateTime.UtcNow, 10);
 
     [Fact]
     public async Task RunOnce_KillsTimedOutWorkers_RenewsLeases_AndReclaims()
     {
-        _pool.Setup(p => p.GetPoolSnapshot()).Returns([Busy(1, "A"), Busy(2, "B"), new WorkerSnapshot(3, null, WorkerProcessManager.StatusIdle, null, 0)]);
+        _pool.Setup(p => p.GetPoolSnapshot()).Returns([Busy(1, "A"), Busy(2, "B"), new WorkerSnapshot(3, null, null, WorkerProcessManager.StatusIdle, null, 0)]);
         _pool.Setup(p => p.KillTimedOutWorkers(TimeSpan.FromSeconds(120))).Returns([]);
-        _repo.Setup(r => r.RenewLeaseAsync(It.IsAny<string>(), "node-1", TimeSpan.FromSeconds(60), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        _repo.Setup(r => r.RenewLeaseAsync(It.IsAny<string>(), It.IsAny<string>(), TimeSpan.FromSeconds(60), It.IsAny<CancellationToken>())).ReturnsAsync(true);
         _repo.Setup(r => r.ReclaimExpiredLeasesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(2);
 
         await Create().RunOnceAsync(CancellationToken.None);
 
         _pool.Verify(p => p.KillTimedOutWorkers(TimeSpan.FromSeconds(120)), Times.Once);
-        _repo.Verify(r => r.RenewLeaseAsync("A", "node-1", It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()), Times.Once);
-        _repo.Verify(r => r.RenewLeaseAsync("B", "node-1", It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()), Times.Once);
+        _repo.Verify(r => r.RenewLeaseAsync("A", "E-A", It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()), Times.Once);
+        _repo.Verify(r => r.RenewLeaseAsync("B", "E-B", It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()), Times.Once);
         _repo.Verify(r => r.ReclaimExpiredLeasesAsync(It.IsAny<CancellationToken>()), Times.Once);
-        _pool.Verify(p => p.CancelJob(It.IsAny<int>(), It.IsAny<string>()), Times.Never);
+        _pool.Verify(p => p.CancelJob(It.IsAny<int>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
     }
 
     [Fact]
@@ -131,11 +131,11 @@ public class JobMaintenanceTests
     {
         _pool.Setup(p => p.GetPoolSnapshot()).Returns([Busy(1, "A")]);
         _pool.Setup(p => p.KillTimedOutWorkers(It.IsAny<TimeSpan>())).Returns([]);
-        _repo.Setup(r => r.RenewLeaseAsync("A", "node-1", It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>())).ReturnsAsync(false);
+        _repo.Setup(r => r.RenewLeaseAsync("A", "E-A", It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>())).ReturnsAsync(false);
 
         await Create().RunOnceAsync(CancellationToken.None);
 
-        _pool.Verify(p => p.CancelJob(1, "A"), Times.Once);
+        _pool.Verify(p => p.CancelJob(1, "A", "E-A"), Times.Once);
     }
 
     [Fact]

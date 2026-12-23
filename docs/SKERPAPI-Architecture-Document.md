@@ -114,12 +114,12 @@ HealthCheck | SessionAlive=True | SessionUptimeSec=70 | LastStatusSentSecAgo=1.9
 ### 2.3 SkiJobControl.Worker（工作行程）
 * `WorkerLoop`：讀 stdin 指令，一次執行一個任務（背景 Task，支援 `CancelJob`），以 `@ski:` JSON 行回報。
 * `IJobHandler` / `JobHandlerRegistry`：依 `Job.JobType` 路由（不分大小寫），可設 fallback。內建 `NoopHandler`（`noop`）與 `SimulatedWorkHandler`（payload `{durationMs, steps, fail}`，註冊為 `sync`、`report`、`cleanup`、`email`、`backup`，並作為未知類型的 fallback，例如模擬任務的 `simulation`）。
-* 完成/失敗由 Worker 直接寫回 Repository（`CompleteJobAsync` / `FailJobAsync`）。
+* 完成/失敗由 Worker 直接寫回 Repository（`CompleteJobAsync` / `FailJobAsync`），並附上 `ExecutionId`；若已失去擁有權，結果會被丟棄並回報 `JobFailed`（`Lease lost; result discarded`）。
 
 ### 2.4 SkiJobControl.Core（共用）
 * `Job`：`JobId, JobType, Payload, Status, Priority, ScheduledAtUtc, WorkerId, LeaseExpireUtc, RetryCount, MaxRetries, LastError, UpdateTimeUtc`。
 * `JobStatus`：`Pending=0, Processing=1, Succeeded=2, Failed=9`。
-* `IJobRepository`：`DequeueJobAsync(workerId, lease)`、`RenewLeaseAsync`、`CompleteJobAsync`、`FailJobAsync`（回傳新狀態）、`ReclaimExpiredLeasesAsync`、`UpdateJobStatusAsync`、`GetJobByIdAsync`、`EnqueueJobAsync`、`ListJobsAsync`、`GetQueueStatsAsync`。
+* `IJobRepository`：`DequeueJobAsync(workerId, lease)`、`RenewLeaseAsync`、`CompleteJobAsync`、`FailJobAsync`（回傳新狀態，非擁有者為 null）、`AbortJobAsync`（永久失敗，不重試）、`ReclaimExpiredLeasesAsync`、`RequeueFailedJobAsync`、`GetJobByIdAsync`、`EnqueueJobAsync`、`ListJobsAsync`、`GetQueueStatsAsync`。
 * `JobRetryPolicy`：失敗時 `RetryCount < MaxRetries` → 回 Pending，`ScheduledAtUtc = now + min(5s·2^(n-1), 300s)`；否則 Failed。
 * 實作：`FileJobRepository`（跨行程 Mutex + JSON 檔，開發/測試用；檔案不存在時自動建立資料夾並放入範例任務）、`OracleJobRepository`（`FOR UPDATE SKIP LOCKED`，schema 見 `docs/sql/jobs_oracle.sql`）。
 * `JobRepositoryFactory`：由 `Repository` 設定區段或環境變數 `SKIJOB_REPOSITORY_PROVIDER / SKIJOB_REPOSITORY_CONNECTION / SKIJOB_JOBS_FILE` 建立，Host 以相同環境變數傳給 Worker。
@@ -137,16 +137,18 @@ HealthCheck | SessionAlive=True | SessionUptimeSec=70 | LastStatusSentSecAgo=1.9
 ```mermaid
 stateDiagram-v2
     [*] --> Pending: Enqueue
-    Pending --> Processing: Dequeue (lease, WorkerId=nodeId)
+    Pending --> Processing: Dequeue (lease, WorkerId=nodeId, 新 ExecutionId)
     Processing --> Succeeded: Worker JobFinished
     Processing --> Pending: Fail / crash / timeout / lease expired<br/>(RetryCount<MaxRetries, backoff)
     Processing --> Failed: RetryCount>=MaxRetries<br/>或 操作者 Terminate
     Failed --> Pending: POST /api/jobs/{id}/retry
     Succeeded --> [*]
 ```
-* **操作者終止**（`terminate`）→ 永久 Failed（`UpdateJobStatusAsync`），不重試。
+* **操作者終止**（`terminate`）→ 永久 Failed（Worker 行程結束後由 `HostService` 呼叫 `AbortJobAsync`），不重試。
 * **Worker 當機 / 任務逾時 / 租約過期** → `FailJobAsync` 依 `JobRetryPolicy` 重排。
 * **租約續租失敗**（被其他 Host 回收）→ Host 向 Worker 送 `CancelJob`，避免重複執行。
+* **擁有權檢查**：每次 `DequeueJobAsync` 都會產生新的 `ExecutionId`。續租、完成、失敗、終止都必須帶上它，且只在任務仍為 Processing 並由該次執行擁有時生效；否則不做任何變更。因此失去租約的舊執行無法改動新擁有者的任務，已完成的任務也不會被改回 Pending。只比對 `WorkerId`（nodeId）不夠，因為同一節點可能再次取得同一任務。
+* 此機制保護的是任務**狀態**；處理器的外部副作用（寄信、寫入其他系統）在租約遺失時仍可能發生兩次，處理器應設計為可重複執行。
 
 ### 3.2 任務分派與維護
 ```mermaid
@@ -161,16 +163,16 @@ sequenceDiagram
         D->>P: TryReserveIdleWorker()
         D->>R: DequeueJobAsync(nodeId, Lease)
         R-->>D: Job (Processing, LeaseExpireUtc)
-        D->>P: AssignJob(pid, jobId)
-        P->>W: @ski:{"type":"StartJob","jobId":..}
+        D->>P: AssignJob(pid, jobId, executionId)
+        P->>W: @ski:{"type":"StartJob","jobId":..,"executionId":..}
         W-->>P: JobStarted / Progress(n) / JobFinished|JobFailed
-        W->>R: CompleteJobAsync / FailJobAsync
+        W->>R: CompleteJobAsync / FailJobAsync (executionId)
     end
     loop LeaseRenewIntervalSeconds
         M->>P: KillTimedOutWorkers(JobTimeout)
-        M->>R: RenewLeaseAsync(jobId, nodeId, Lease)
+        M->>R: RenewLeaseAsync(jobId, executionId, Lease)
         alt renew = false
-            M->>P: CancelJob(pid, jobId)
+            M->>P: CancelJob(pid, jobId, executionId)
         end
         M->>R: ReclaimExpiredLeasesAsync() (每 ReclaimIntervalSeconds)
     end
@@ -192,7 +194,7 @@ sequenceDiagram
 
 ### 3.4 Host ↔ Worker 協定
 每行一則訊息，前綴 `@ski:` 後接 camelCase JSON；無前綴的 stdout 視為一般日誌。
-* 指令（Host→Worker）：`{"type":"StartJob","jobId":"J1"}`、`{"type":"CancelJob","jobId":"J1"}`、`{"type":"Terminate"}`
+* 指令（Host→Worker）：`{"type":"StartJob","jobId":"J1","executionId":"E1"}`、`{"type":"CancelJob","jobId":"J1","executionId":"E1"}`、`{"type":"Terminate"}`
 * 訊息（Worker→Host）：`Ready`、`JobStarted`、`Progress{progress}`、`JobFinished`、`JobFailed{error}`、`Exiting`
 
 ### 3.5 系統事件 Log

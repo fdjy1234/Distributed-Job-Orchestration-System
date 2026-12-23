@@ -16,7 +16,6 @@ public sealed class JobMaintenance
     private readonly SkiHostOptions _options;
     private readonly HostMetrics _metrics;
     private readonly ILogger<JobMaintenance> _logger;
-    private readonly string _nodeId;
     private readonly TimeProvider _time;
     private DateTimeOffset _lastReclaim = DateTimeOffset.MinValue;
 
@@ -24,7 +23,6 @@ public sealed class JobMaintenance
         IWorkerPool pool,
         IJobRepository repository,
         IOptions<SkiHostOptions> options,
-        NodeIdentity identity,
         HostMetrics metrics,
         ILogger<JobMaintenance> logger,
         TimeProvider? timeProvider = null)
@@ -34,7 +32,6 @@ public sealed class JobMaintenance
         _options = options.Value;
         _metrics = metrics;
         _logger = logger;
-        _nodeId = identity.NodeId;
         _time = timeProvider ?? TimeProvider.System;
     }
 
@@ -55,14 +52,14 @@ public sealed class JobMaintenance
     {
         _pool.KillTimedOutWorkers(_options.JobTimeout);
 
-        foreach (var w in _pool.GetPoolSnapshot().Where(w => w.CurrentJobId is not null))
+        foreach (var w in _pool.GetPoolSnapshot().Where(w => w.CurrentJobId is not null && w.CurrentExecutionId is not null))
         {
-            var renewed = await _repository.RenewLeaseAsync(w.CurrentJobId!, _nodeId, _options.Lease, ct);
+            var renewed = await _repository.RenewLeaseAsync(w.CurrentJobId!, w.CurrentExecutionId!, _options.Lease, ct);
             if (!renewed)
             {
                 // Lease was lost (expired + reclaimed by another host, or job state changed). Stop duplicate work.
                 _logger.LogWarning("Lease for job {JobId} on worker {Pid} is no longer ours; cancelling.", w.CurrentJobId, w.ProcessId);
-                _pool.CancelJob(w.ProcessId, w.CurrentJobId!);
+                _pool.CancelJob(w.ProcessId, w.CurrentJobId!, w.CurrentExecutionId!);
             }
         }
 

@@ -20,11 +20,12 @@ public class WorkerProtocolTests
     [Fact]
     public void Command_RoundTrips()
     {
-        var line = WorkerProtocol.Encode(WorkerCommand.StartJob("JOB_9"));
+        var line = WorkerProtocol.Encode(WorkerCommand.StartJob("JOB_9", "EXEC_9"));
 
         Assert.True(WorkerProtocol.TryDecodeCommand(line, out var cmd));
         Assert.Equal(WorkerProtocol.CmdStartJob, cmd.Type);
         Assert.Equal("JOB_9", cmd.JobId);
+        Assert.Equal("EXEC_9", cmd.ExecutionId);
     }
 
     [Theory]

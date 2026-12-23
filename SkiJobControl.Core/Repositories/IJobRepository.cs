@@ -8,25 +8,32 @@ public interface IJobRepository
 {
     /// <summary>
     /// Atomically claims the next due <see cref="JobStatus.Pending"/> job (highest priority, oldest first),
-    /// marks it <see cref="JobStatus.Processing"/> and grants a lease of <paramref name="leaseDuration"/>.
+    /// marks it <see cref="JobStatus.Processing"/>, grants a lease of <paramref name="leaseDuration"/> and
+    /// issues a new <see cref="Job.ExecutionId"/>, which every later call about this execution must present.
     /// </summary>
     Task<Job?> DequeueJobAsync(string workerId, TimeSpan leaseDuration, CancellationToken ct = default);
 
-    /// <summary>Extends the lease of a processing job. Returns false if the job is no longer owned by <paramref name="workerId"/>.</summary>
-    Task<bool> RenewLeaseAsync(string jobId, string workerId, TimeSpan leaseDuration, CancellationToken ct = default);
+    /// <summary>Extends the lease. Returns false if <paramref name="executionId"/> no longer owns the job.</summary>
+    Task<bool> RenewLeaseAsync(string jobId, string executionId, TimeSpan leaseDuration, CancellationToken ct = default);
 
-    Task CompleteJobAsync(string jobId, CancellationToken ct = default);
+    /// <summary>Marks the job succeeded. Returns false, changing nothing, if <paramref name="executionId"/> no longer owns the job.</summary>
+    Task<bool> CompleteJobAsync(string jobId, string executionId, CancellationToken ct = default);
 
     /// <summary>
     /// Marks the job failed. If <c>RetryCount &lt; MaxRetries</c> the job is re-queued as Pending
-    /// (with incremented RetryCount) instead. Returns the resulting status.
+    /// (with incremented RetryCount) instead. Returns the resulting status, or null, changing nothing,
+    /// if <paramref name="executionId"/> no longer owns the job.
     /// </summary>
-    Task<JobStatus> FailJobAsync(string jobId, string? error, CancellationToken ct = default);
+    Task<JobStatus?> FailJobAsync(string jobId, string executionId, string? error, CancellationToken ct = default);
+
+    /// <summary>
+    /// Marks the job permanently failed, whatever its retry budget (operator intent).
+    /// Returns false, changing nothing, if <paramref name="executionId"/> no longer owns the job.
+    /// </summary>
+    Task<bool> AbortJobAsync(string jobId, string executionId, string? error, CancellationToken ct = default);
 
     /// <summary>Returns expired Processing jobs to Pending (or Failed when retries are exhausted). Returns the number of jobs reclaimed.</summary>
     Task<int> ReclaimExpiredLeasesAsync(CancellationToken ct = default);
-
-    Task UpdateJobStatusAsync(string jobId, JobStatus status, string? workerId = null, CancellationToken ct = default);
 
     /// <summary>
     /// Atomically moves a <see cref="JobStatus.Failed"/> job back to Pending with a fresh retry budget

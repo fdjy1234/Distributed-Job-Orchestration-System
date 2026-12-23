@@ -55,10 +55,10 @@ public static class WorkerProtocol
 }
 
 /// <summary>Host → Worker command.</summary>
-public sealed record WorkerCommand(string Type, string? JobId = null)
+public sealed record WorkerCommand(string Type, string? JobId = null, string? ExecutionId = null)
 {
-    public static WorkerCommand StartJob(string jobId) => new(WorkerProtocol.CmdStartJob, jobId);
-    public static WorkerCommand CancelJob(string jobId) => new(WorkerProtocol.CmdCancelJob, jobId);
+    public static WorkerCommand StartJob(string jobId, string executionId) => new(WorkerProtocol.CmdStartJob, jobId, executionId);
+    public static WorkerCommand CancelJob(string jobId, string executionId) => new(WorkerProtocol.CmdCancelJob, jobId, executionId);
     public static readonly WorkerCommand Terminate = new(WorkerProtocol.CmdTerminate);
 }
 
