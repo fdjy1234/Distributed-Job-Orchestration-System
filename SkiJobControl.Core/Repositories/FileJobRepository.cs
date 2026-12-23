@@ -281,4 +281,21 @@ public class FileJobRepository : IJobRepository
             jobs.Count(j => j.Status == JobStatus.Succeeded),
             jobs.Count(j => j.Status == JobStatus.Failed)), false));
     }
+
+    public Task<QueueDepth> GetQueueDepthAsync(CancellationToken ct = default)
+    {
+        return RunLocked(jobs =>
+        {
+            var now = DateTime.UtcNow;
+            var due = jobs.Where(j => j.Status == JobStatus.Pending && j.IsDue(now)).ToList();
+            // Due since it was enqueued (or last changed) or since its scheduled time, whichever came later.
+            var oldestWait = due.Count == 0 ? TimeSpan.Zero
+                : due.Max(j => now - (j.ScheduledAtUtc > j.UpdateTimeUtc ? j.ScheduledAtUtc.Value : j.UpdateTimeUtc));
+            return (new QueueDepth(
+                due.Count,
+                jobs.Count(j => j.Status == JobStatus.Pending) - due.Count,
+                jobs.Count(j => j.Status == JobStatus.Processing),
+                oldestWait < TimeSpan.Zero ? TimeSpan.Zero : oldestWait), false);
+        });
+    }
 }

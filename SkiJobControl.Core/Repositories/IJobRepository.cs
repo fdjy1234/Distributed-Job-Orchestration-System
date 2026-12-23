@@ -4,6 +4,12 @@ namespace SkiJobControl.Core.Repositories;
 
 public readonly record struct QueueStats(int Pending, int Processing, int Succeeded, int Failed);
 
+/// <summary>Unfinished jobs.</summary>
+/// <param name="Due">Pending jobs that could run now, if a worker were free.</param>
+/// <param name="Scheduled">Pending jobs whose time has not come: scheduled for later, or backing off before a retry.</param>
+/// <param name="OldestWait">How long the longest-waiting due job has been due; zero if there is none.</param>
+public sealed record QueueDepth(int Due, int Scheduled, int Processing, TimeSpan OldestWait);
+
 public interface IJobRepository
 {
     /// <summary>
@@ -56,4 +62,7 @@ public interface IJobRepository
     Task<IReadOnlyList<Job>> ListJobsAsync(JobStatus? status = null, int take = 100, CancellationToken ct = default);
 
     Task<QueueStats> GetQueueStatsAsync(CancellationToken ct = default);
+
+    /// <summary>Counts unfinished jobs only, so its cost does not grow with the number of finished ones.</summary>
+    Task<QueueDepth> GetQueueDepthAsync(CancellationToken ct = default);
 }

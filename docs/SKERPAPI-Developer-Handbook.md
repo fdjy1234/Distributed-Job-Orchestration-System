@@ -27,6 +27,7 @@ dotnet test SkiJobControl.Tests
 | `Console` | `CertificatePath`, `CertificatePassword` | — | 設定後啟用 TLS |
 | `Console` | `StaleNodeTimeoutSeconds` | 15 | 多久未回報視為斷線 |
 | `Console` | `CommandTimeoutSeconds` | 5 | 遠端指令等待 Host 回報結果的秒數，逾時回 202（未確認） |
+| `Console` | `QueueMetricsIntervalSeconds` | 15 | 為 `/metrics` 讀取佇列深度的間隔秒數；抓取 `/metrics` 本身不會查詢 Repository |
 | `Security` | `ApiKey` | — | 非 Development 環境必填且 ≥ 16 字元，否則啟動失敗 |
 | `Security` | `AllowAnonymous` | false | 僅在前端代理已驗證時設 true，允許非 Development 無 Key 啟動 |
 | `Security` | `RateLimitPerMinute` | 300 | `/api/*` 每個來源 IP 每分鐘上限（0 = 停用），超過回 429 |
@@ -39,6 +40,8 @@ dotnet test SkiJobControl.Tests
 | `Host` | `LeaseSeconds` / `LeaseRenewIntervalSeconds` / `ReclaimIntervalSeconds` | 60 / 20 / 30 | 租約機制；續租間隔不得超過租約的一半，否則啟動失敗 |
 | `Host` | `ShutdownDrainSeconds` | 30 | 停機時等待執行中任務完成的秒數；逾時的任務會歸還佇列且不扣重試。Docker `stop_grace_period`、systemd `TimeoutStopSec`、Kubernetes `terminationGracePeriodSeconds` 至少要比此值多 15 秒，否則會被強制關閉 |
 | `Host` | `PollIntervalMs` / `StatusIntervalMs` | 3000 / 2000 | |
+| `Host` | `MetricsPort` | 0 | 提供 Prometheus `/metrics` 的埠，0 為關閉；同一台機器的多個 Host 須使用不同的埠。無法監聽時 Host 啟動失敗 |
+| `Host` | `MetricsHost` | localhost | 監聽的主機名稱，`+` 為所有網路介面。端點不需驗證，請以防火牆限制來源。Windows 上非系統管理員使用 `+` 時，須先執行 `netsh http add urlacl url=http://+:9464/ user=<執行帳號>` |
 | `Repository` | `Provider` | File | `File` 或 `Oracle` |
 | `Repository` | `JobsFilePath` | jobs_mock.json | File provider；相對路徑以各程式的執行檔目錄為基準，資料夾不存在會自動建立。**Console 與 Host 必須指向同一個檔案**，否則 UI 新增的任務不會被 Host 取走 |
 | `Repository` | `ConnectionString` | — | Oracle provider |
@@ -150,6 +153,7 @@ await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
 | `NodeSessionManagerTests` | 會話取代、序列化寫入、過期清理 |
 | `ConsoleApiTests` | `WebApplicationFactory`：API Key 401/204、`/health`、Jobs API、`/api/jobs/mock`（批次入列、400 驗證、401）、gRPC OpenSession + REST 指令端到端、gRPC 未授權 |
 | `CommandResultTests` | 遠端指令的 200 / 409 / 202 回應、遲到的回報、實際 Host 用戶端的回報 |
+| `ConsoleQueueMetricsTests` / `HostMetricsEndpointTests` | Console 的佇列指標（抓取時不查 Repository、讀取失敗時不回報舊值）；真實 Host 行程的 `/metrics` 與任務執行時間 |
 | `SystemEventLogTests` | 節點連線/斷線事件、Worker 狀態變化只寫一次、模擬任務與指令事件 |
 | `StaleNodeEventLogTests` / `WorkerStateTrackerTests` | 逾時節點寫入警告並清除 Worker 狀態；狀態去重與依節點清除 |
 | `SecurityTests` / `RateLimitTests` | 安全標頭與 CSP、query token 僅限 `/hubs`、輸入驗證 400、Retry 409/204、非法 NodeId、啟動安全檢查、429 限流 |

@@ -157,12 +157,14 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
     {
         string? lostJob, lostExecution;
         WorkerLossReason reason;
+        TimeSpan? duration;
         lock (_lock)
         {
             _pool.Remove(info);
             _exitsInProgress++;
             lostJob = info.CurrentJobId;
             lostExecution = info.CurrentExecutionId;
+            duration = JobDuration(info);
             reason = info.ExitReason ?? (_stopping && info.TerminateRequested ? WorkerLossReason.HostStopping : WorkerLossReason.ProcessExited);
             info.CurrentJobId = null;
             info.CurrentExecutionId = null;
@@ -175,12 +177,14 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
         _logger.LogInformation("Worker {Pid} exited (reason: {Reason}, exit code: {ExitCode})", info.Pid, reason, info.Process.ExitCode);
         if (lostJob is not null)
         {
-            WorkerLostJob?.Invoke(new WorkerLostJob(info.Pid, lostJob, lostExecution ?? "", reason));
+            WorkerLostJob?.Invoke(new WorkerLostJob(info.Pid, lostJob, lostExecution ?? "", reason, duration));
         }
         lock (_lock) _exitsInProgress--;
         info.Process.Dispose();
         ReplenishPool();
     }
+
+    private TimeSpan? JobDuration(WorkerProcessInfo info) => _time.GetUtcNow().UtcDateTime - info.JobStartedUtc;
 
     private async Task ReadWorkerOutputAsync(WorkerProcessInfo info, StreamReader stdout)
     {
@@ -249,7 +253,9 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
                 case WorkerProtocol.MsgJobFailed:
                     if (message.JobId is not null && message.JobId == info.CurrentJobId)
                     {
-                        completed = new WorkerJobResult(info.Pid, message.JobId, message.Type == WorkerProtocol.MsgJobFinished, message.Error);
+                        var succeeded = message.Type == WorkerProtocol.MsgJobFinished;
+                        completed = new WorkerJobResult(info.Pid, message.JobId, succeeded, message.Error, JobDuration(info),
+                            Released: !succeeded && _stopping && info.TerminateRequested);
                         info.CurrentJobId = null;
                         info.CurrentExecutionId = null;
                         info.JobStartedUtc = null;

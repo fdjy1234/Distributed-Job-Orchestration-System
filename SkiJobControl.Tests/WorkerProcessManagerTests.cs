@@ -143,7 +143,7 @@ public sealed class WorkerProcessManagerTests : IDisposable
 
         await pool.ShutdownAsync(TimeSpan.Zero);
 
-        Assert.Equal(new WorkerLostJob(pid, "J", "E", WorkerLossReason.HostStopping), Assert.Single(lost));
+        Assert.Equal(new WorkerLostJob(pid, "J", "E", WorkerLossReason.HostStopping), Assert.Single(lost) with { Duration = null });
         Assert.Empty(pool.GetPoolSnapshot());
         Assert.Equal(1, _log.Count("Started worker"));
     }

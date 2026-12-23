@@ -86,6 +86,7 @@ builder.Services.AddSingleton<WorkerStateTracker>();
 builder.Services.AddSingleton<ConsoleMetrics>();
 builder.Services.AddSingleton<AuditLogger>();
 builder.Services.AddHostedService<StaleSessionSweeper>();
+builder.Services.AddHostedService<QueueDepthSampler>();
 
 builder.Services.AddGrpc(o =>
 {

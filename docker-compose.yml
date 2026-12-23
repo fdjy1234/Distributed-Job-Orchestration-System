@@ -27,6 +27,8 @@ services:
       Host__MinPoolSize: "2"
       Host__JobTimeoutSeconds: "300"
       Host__ShutdownDrainSeconds: "30"
+      Host__MetricsPort: "9464"   # /metrics, reachable from this compose network only
+      Host__MetricsHost: "+"
       Repository__Provider: File
       Repository__JobsFilePath: /data/jobs.json
     volumes:
