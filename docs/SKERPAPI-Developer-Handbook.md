@@ -141,6 +141,7 @@ await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
 | `FileJobOwnershipTests` / `OracleJobOwnershipTests` | 失去租約的執行不得改動任務；API 允許的最大值都能寫入；過長的錯誤訊息會截斷；Oracle 版需設定 `SKIJOB_TEST_ORACLE`（空的**測試** schema 連線字串，會清空 `jobs` 表），未設定則略過 |
 | `WorkerProtocolTests` | 編解碼、非協定行忽略 |
 | `WorkerLoopTests` | 以記憶體 stdin/stdout 驗證完整任務流程、取消、busy 拒絕、未知任務類型失敗、租約遺失時不影響新擁有者 |
+| `WorkerProcessManagerTests` | 以真實子行程驗證啟動失敗退避、未就緒不派工、啟動逾時、縮減與關閉 |
 | `JobDispatcherTests` / `JobMaintenanceTests` | Moq `IWorkerPool` + `IJobRepository`，含 Pause/Drain、租約遺失取消、回收間隔 |
 | `NodeSessionManagerTests` | 會話取代、序列化寫入、過期清理 |
 | `ConsoleApiTests` | `WebApplicationFactory`：API Key 401/204、`/health`、Jobs API、`/api/jobs/mock`（批次入列、400 驗證、401）、gRPC OpenSession + REST 指令端到端、gRPC 未授權 |
@@ -164,7 +165,7 @@ Dependabot 每週更新 NuGet / Actions / Docker。
 * **gRPC `Unauthenticated`**：Host 與 Console 的 Key 不一致。
 * **節點顯示後消失**：Host 超過 `StaleNodeTimeoutSeconds` 未回報，檢查網路或 `StatusIntervalMs`。
 * **任務一直回到 Pending**：Worker 當機或超時，查看 `LastError` 與 `RetryCount`；達 `MaxRetries` 後轉 Failed，可用 `/api/jobs/{id}/retry`（原子操作，重設 RetryCount；非 Failed 回 409）。
-* **Worker 無法啟動**：確認 `Host:WorkerPath`；Docker 內請用 `WorkerPath=dotnet`、`WorkerArguments=/app/worker/SkiJobControl.Worker.dll`。`appsettings.json` 的預設路徑指向 Debug 建置，以 Release 建置時請改路徑。
+* **Worker 無法啟動**：Host 日誌會重複出現 `Worker start failed N time(s) in a row; next attempt in Ns`，原因見前面的 `[worker PID]` 錯誤輸出；排除後會自動恢復，不需重啟 Host。確認 `Host:WorkerPath`；Docker 內請用 `WorkerPath=dotnet`、`WorkerArguments=/app/worker/SkiJobControl.Worker.dll`。`appsettings.json` 的預設路徑指向 Debug 建置，以 Release 建置時請改路徑。
 * **UI 新增的任務一直是 Pending、Host 沒有接**：Console 與 Host 使用了不同的任務檔。兩邊設定同一個 `Repository:JobsFilePath`（`start_system*.bat` 已設定）。
 * **Host 日誌 `HealthCheck | SessionAlive=False`**：Host 連不上 Console。確認 Console 已啟動、`Host:ConsoleUrl` 指向 gRPC 埠 5250（不是 5249）、兩邊 API Key 一致。
 * **系統事件 Log 沒有內容**：確認右上角顯示「SignalR 已連線」；API Key 錯誤時 SignalR 會連線失敗。

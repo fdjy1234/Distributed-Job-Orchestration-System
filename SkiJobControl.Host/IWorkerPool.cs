@@ -37,7 +37,10 @@ public interface IWorkerPool
     /// <summary>Kills a worker. If jobId is given, only kills when the worker is still running that job.</summary>
     bool KillWorker(int pid, string? jobId, WorkerLossReason reason);
 
-    /// <summary>Kills workers whose current job has been running longer than <paramref name="timeout"/>. Returns the victims.</summary>
+    /// <summary>
+    /// Kills workers whose current job has been running longer than <paramref name="timeout"/> and returns them.
+    /// Also kills workers that never became ready.
+    /// </summary>
     IReadOnlyList<WorkerSnapshot> KillTimedOutWorkers(TimeSpan timeout);
 
     /// <summary>Asks the worker to cancel its current job cooperatively. Ignored if the worker has moved on to another execution.</summary>

@@ -128,7 +128,7 @@ HealthCheck | SessionAlive=True | SessionUptimeSec=70 | LastStatusSentSecAgo=1.9
 ### 2.5 SkiJobControl.Protos
 `JobControlService.OpenSession(stream NodeStatus) returns (stream ControlCommand)`
 * `NodeStatus`：node_id, cpu_usage, ram_usage_mb（Host + 所有 Worker）, active_workers, workers[], paused, draining, pool_size, host_name, version。
-* `WorkerInfo`：process_id, job_id, status（`Idle` / `Assigned` / `Running` / `Exiting`）, job_started_at_unix_ms（未執行時為 0）, progress（0–100）。
+* `WorkerInfo`：process_id, job_id, status（`Starting` / `Idle` / `Assigned` / `Running` / `Exiting`）, job_started_at_unix_ms（未執行時為 0）, progress（0–100）。
 * `ControlCommand`：command_id + payload：`terminate_worker{process_id, job_id}`、`pause_node`、`resume_node`、`scale_pool{pool_size}`、`drain_node`。
 
 ## 3. 流程
@@ -147,6 +147,7 @@ stateDiagram-v2
 * **操作者終止**（`terminate`）→ 永久 Failed（Worker 行程結束後由 `HostService` 呼叫 `AbortJobAsync`），不重試。
 * **Worker 當機 / 任務逾時 / 租約過期** → `FailJobAsync` 依 `JobRetryPolicy` 重排。
 * **租約續租失敗**（被其他 Host 回收）→ Host 向 Worker 送 `CancelJob`，避免重複執行。
+* **Worker 啟動失敗**（無法啟動，或未執行任務就意外結束）→ 以 1s→30s 指數退避補足行程池，任一 Worker 回報 `Ready` 後歸零。Worker 回報 `Ready` 前狀態為 `Starting`，不會分派任務；60 秒內未回報則終止並視為啟動失敗。執行任務中當機的 Worker 會立即補足。
 * **擁有權檢查**：每次 `DequeueJobAsync` 都會產生新的 `ExecutionId`。續租、完成、失敗、終止都必須帶上它，且只在任務仍為 Processing 並由該次執行擁有時生效；否則不做任何變更。因此失去租約的舊執行無法改動新擁有者的任務，已完成的任務也不會被改回 Pending。只比對 `WorkerId`（nodeId）不夠，因為同一節點可能再次取得同一任務。
 * 此機制保護的是任務**狀態**；處理器的外部副作用（寄信、寫入其他系統）在租約遺失時仍可能發生兩次，處理器應設計為可重複執行。
 
