@@ -219,7 +219,7 @@ Web UI 另會寫入本機事件（SignalR 連線成功/中斷/重連、產生 Jo
 * 非 Development 環境未設定 Key（且未明確 `Security:AllowAnonymous=true`）或 Key < 16 字元時拒絕啟動；docker-compose 以 Production 執行並強制 `SKIJOB_API_KEY`。
 * Query string `access_token` 只接受於 `/hubs/*`（瀏覽器 WebSocket 無法帶標頭），避免 Key 出現在 REST 存取日誌。
 * `/api/*` 依來源 IP 固定視窗限流（`Security:RateLimitPerMinute`，429），限流在驗證之前以抵擋暴力猜測。
-* 輸入驗證：JobId / NodeId 限 `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`；JobType ≤64；Payload ≤64KB 且須為合法 JSON；Priority ±1000；MaxRetries 0–20。gRPC 非法 NodeId 回 `InvalidArgument`。錯誤一律為 RFC 7807 ProblemDetails。
+* 輸入驗證：JobId / NodeId 限 `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`；JobType 必填、≤64；Payload ≤64KB 且須為合法 JSON；Priority ±1000；MaxRetries 0–20。`LastError` 超過 2000 bytes（UTF-8）時截斷。gRPC 非法 NodeId 回 `InvalidArgument`。錯誤一律為 RFC 7807 ProblemDetails。
 * 請求大小：Kestrel body 1MB、gRPC 訊息 1MB；關閉 `Server` 標頭；非 Development 啟用 HSTS。
 * Web UI：無 inline script/style，SignalR client 本地化於 `wwwroot/lib`，嚴格 CSP（`script-src 'self'`）；所有動態內容經 escape，事件以 `data-*` 委派，杜絕屬性注入 XSS。系統事件 Log 的訊息含 Host 回報的 NodeId / JobId，一律以 `textContent` 寫入，不經 HTML 解析。
 * `POST /api/jobs/mock`：`count` 限 1–200、`prefix` 限英數 ≤16、`durationMs` 0–600000，避免單次請求灌爆佇列。

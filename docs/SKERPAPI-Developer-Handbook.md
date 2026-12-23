@@ -92,6 +92,8 @@ docker compose up --scale host=3
 ```
 既有資料庫升級：先停止所有 Console 與 Host，執行 `docs/sql/upgrade_add_execution_id.sql`，再啟動新版。舊版 Host 不檢查 `execution_id`，不可與新版同時執行；升級時仍為 Processing 的任務會在租約過期後自動重排。
 
+若 `job_id` 欄位仍為 `VARCHAR2(64)`，另執行 `docs/sql/upgrade_widen_job_id.sql`，否則超過 64 字元的 JobId 會寫入失敗。
+
 ## 3. 專案結構
 | 專案 | 內容 |
 |---|---|
@@ -136,7 +138,7 @@ await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
 | 測試 | 範圍 |
 |---|---|
 | `FileJobRepositoryTests` | 租約、回收、重試退避、優先序、排程時間、並發去重 |
-| `FileJobOwnershipTests` / `OracleJobOwnershipTests` | 失去租約的執行不得改動任務；Oracle 版需設定 `SKIJOB_TEST_ORACLE`（空的**測試** schema 連線字串，會清空 `jobs` 表），未設定則略過 |
+| `FileJobOwnershipTests` / `OracleJobOwnershipTests` | 失去租約的執行不得改動任務；API 允許的最大值都能寫入；過長的錯誤訊息會截斷；Oracle 版需設定 `SKIJOB_TEST_ORACLE`（空的**測試** schema 連線字串，會清空 `jobs` 表），未設定則略過 |
 | `WorkerProtocolTests` | 編解碼、非協定行忽略 |
 | `WorkerLoopTests` | 以記憶體 stdin/stdout 驗證完整任務流程、取消、busy 拒絕、未知任務類型失敗、租約遺失時不影響新擁有者 |
 | `JobDispatcherTests` / `JobMaintenanceTests` | Moq `IWorkerPool` + `IJobRepository`，含 Pause/Drain、租約遺失取消、回收間隔 |

@@ -1,13 +1,14 @@
 using Dapper;
 using Oracle.ManagedDataAccess.Client;
+using SkiJobControl.Console.Controllers;
 using SkiJobControl.Core.Models;
 using SkiJobControl.Core.Repositories;
 
 namespace SkiJobControl.Tests;
 
 /// <summary>
-/// Rules every <see cref="IJobRepository"/> must follow so that an execution that lost its lease cannot change
-/// a job that now belongs to somebody else. Run against the file store always, and against Oracle when configured.
+/// Rules every <see cref="IJobRepository"/> must follow: an execution that lost its lease cannot change a job that now
+/// belongs to somebody else, and everything the API accepts can be stored. Run against the file store always, and against Oracle when configured.
 /// </summary>
 public abstract class JobOwnershipContract
 {
@@ -74,6 +75,46 @@ public abstract class JobOwnershipContract
         var aborted = await Repo.GetJobByIdAsync("ABORT");
         Assert.Equal((JobStatus.Failed, "Terminated by operator"), (aborted!.Status, aborted.LastError));
     }
+
+    /// <summary>The largest values <c>POST /api/jobs</c> accepts must fit in every store.</summary>
+    protected async Task LargestJobTheApiAccepts_IsStoredUnchangedCore(char payloadChar)
+    {
+        var job = new Job
+        {
+            JobId = new string('J', 128),
+            JobType = new string('t', 64),
+            Payload = $"\"{new string(payloadChar, EnqueueJobRequest.MaxPayloadLength - 2)}\"",
+            Priority = -1000,
+            MaxRetries = 20
+        };
+        await Repo.EnqueueJobAsync(job);
+
+        var claimed = (await Repo.DequeueJobAsync(new string('n', 128), Lease))!;
+        Assert.Equal((job.JobId, job.JobType, job.Priority, job.MaxRetries), (claimed.JobId, claimed.JobType, claimed.Priority, claimed.MaxRetries));
+        Assert.True(job.Payload == claimed.Payload, "payload changed");
+        Assert.Equal(job.JobId, Assert.Single(await Repo.ListJobsAsync(JobStatus.Processing)).JobId);
+    }
+
+    /// <summary>Error messages come from exceptions, so their length is unbounded. Losing the update would leave the job Processing.</summary>
+    protected async Task LongError_IsTruncated_AndTheFailureIsStillRecordedCore()
+    {
+        var error = "x" + string.Concat(Enumerable.Repeat("錯誤😀", 1000));
+
+        await Repo.EnqueueJobAsync(new Job { JobId = "FAIL", JobType = "noop", Payload = "{}", MaxRetries = 0 });
+        var id = (await Repo.DequeueJobAsync("node-1", Lease))!.ExecutionId!;
+        Assert.Equal(JobStatus.Failed, await Repo.FailJobAsync("FAIL", id, error));
+
+        await Repo.EnqueueJobAsync(new Job { JobId = "ABORT", JobType = "noop", Payload = "{}" });
+        id = (await Repo.DequeueJobAsync("node-1", Lease))!.ExecutionId!;
+        Assert.True(await Repo.AbortJobAsync("ABORT", id, error));
+
+        foreach (var jobId in new[] { "FAIL", "ABORT" })
+        {
+            var stored = (await Repo.GetJobByIdAsync(jobId))!.LastError!;
+            Assert.StartsWith(stored, error, StringComparison.Ordinal); // cut between characters, not inside one
+            Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(stored), 1997, 2000);
+        }
+    }
 }
 
 public sealed class FileJobOwnershipTests : JobOwnershipContract, IDisposable
@@ -87,6 +128,8 @@ public sealed class FileJobOwnershipTests : JobOwnershipContract, IDisposable
     [Fact] public Task StaleExecution_CannotChangeTheJob() => StaleExecution_CannotChangeTheJobCore();
     [Fact] public Task FinishedJob_CannotBeChangedByItsOwnExecution() => FinishedJob_CannotBeChangedByItsOwnExecutionCore();
     [Fact] public Task Owner_CanFailWithRetry_AndAbortWithoutRetry() => Owner_CanFailWithRetry_AndAbortWithoutRetryCore();
+    [Theory, InlineData('a'), InlineData('中')] public Task LargestJobTheApiAccepts_IsStoredUnchanged(char payloadChar) => LargestJobTheApiAccepts_IsStoredUnchangedCore(payloadChar);
+    [Fact] public Task LongError_IsTruncated_AndTheFailureIsStillRecorded() => LongError_IsTruncated_AndTheFailureIsStillRecordedCore();
 
     public void Dispose()
     {
@@ -116,6 +159,8 @@ public sealed class OracleJobOwnershipTests : JobOwnershipContract
     [OracleFact] public Task StaleExecution_CannotChangeTheJob() => StaleExecution_CannotChangeTheJobCore();
     [OracleFact] public Task FinishedJob_CannotBeChangedByItsOwnExecution() => FinishedJob_CannotBeChangedByItsOwnExecutionCore();
     [OracleFact] public Task Owner_CanFailWithRetry_AndAbortWithoutRetry() => Owner_CanFailWithRetry_AndAbortWithoutRetryCore();
+    [OracleTheory, InlineData('a'), InlineData('中')] public Task LargestJobTheApiAccepts_IsStoredUnchanged(char payloadChar) => LargestJobTheApiAccepts_IsStoredUnchangedCore(payloadChar);
+    [OracleFact] public Task LongError_IsTruncated_AndTheFailureIsStillRecorded() => LongError_IsTruncated_AndTheFailureIsStillRecordedCore();
 }
 
 public sealed class OracleFactAttribute : FactAttribute
@@ -126,4 +171,9 @@ public sealed class OracleFactAttribute : FactAttribute
     {
         if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(EnvVar))) Skip = $"{EnvVar} is not set";
     }
+}
+
+public sealed class OracleTheoryAttribute : TheoryAttribute
+{
+    public OracleTheoryAttribute() => Skip = new OracleFactAttribute().Skip;
 }

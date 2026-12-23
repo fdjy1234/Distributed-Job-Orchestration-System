@@ -51,7 +51,7 @@ public class JobsController : ControllerBase
         var job = new Job
         {
             JobId = string.IsNullOrWhiteSpace(request.JobId) ? $"JOB_{Guid.NewGuid():N}"[..20].ToUpperInvariant() : request.JobId.Trim(),
-            JobType = request.JobType?.Trim() ?? "",
+            JobType = request.JobType!.Trim(), // [Required]
             Payload = string.IsNullOrWhiteSpace(request.Payload) ? "{}" : request.Payload,
             Priority = request.Priority,
             ScheduledAtUtc = request.ScheduledAtUtc?.UtcDateTime,
@@ -152,6 +152,8 @@ public sealed record EnqueueJobRequest : IValidatableObject
     [RegularExpression(Identifiers.Pattern, ErrorMessage = Identifiers.ErrorMessage)]
     public string? JobId { get; init; }
 
+    /// <summary>Selects the job handler; blank is rejected because no handler could run the job.</summary>
+    [Required(ErrorMessage = "JobType is required.")]
     [StringLength(64)]
     [RegularExpression("^[A-Za-z0-9_.-]*$", ErrorMessage = "JobType may contain letters, digits, '_', '.' and '-'.")]
     public string? JobType { get; init; }

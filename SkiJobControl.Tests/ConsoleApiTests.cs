@@ -93,6 +93,19 @@ public class ConsoleApiTests : IClassFixture<ConsoleApiFactory>
         Assert.True(stats.GetProperty("pending").GetInt32() >= 1);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public async Task Jobs_Enqueue_RejectsBlankJobType(string? jobType)
+    {
+        var response = await Client().PostAsJsonAsync("/api/jobs", new { jobType });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>(Json);
+        Assert.True(problem.GetProperty("errors").TryGetProperty("JobType", out _));
+    }
+
     [Fact]
     public async Task Jobs_Mock_EnqueuesBatchOfPendingJobs()
     {

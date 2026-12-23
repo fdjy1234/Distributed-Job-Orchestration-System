@@ -190,7 +190,7 @@ public class FileJobRepository : IJobRepository
             job.Status = JobStatus.Failed;
             job.ExecutionId = null;
             job.LeaseExpireUtc = null;
-            job.LastError = error;
+            job.LastError = JobRetryPolicy.TruncateError(error);
             job.UpdateTimeUtc = NowUtc;
             return (true, true);
         });
