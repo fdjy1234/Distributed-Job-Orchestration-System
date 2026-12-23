@@ -23,6 +23,8 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
 
     /// <summary>A worker that has not reported Ready by then is killed.</summary>
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(60);
+    /// <summary>How long a worker may take to stop its job after Terminate before it is killed.</summary>
+    private static readonly TimeSpan TerminateGrace = TimeSpan.FromSeconds(5);
     private const int MaxRestartDelaySeconds = 30;
 
     private readonly WorkerLaunchOptions _launch;
@@ -32,6 +34,7 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
     private readonly object _lock = new();
     private int _targetPoolSize;
     private volatile bool _stopping;
+    private int _exitsInProgress;   // removed from the pool, but WorkerLostJob has not been raised yet
     private int _startFailures;     // consecutive; reset by the next worker that reports Ready
     private ITimer? _restartTimer;  // not null while backing off: no worker is started until it fires
 
@@ -157,9 +160,10 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
         lock (_lock)
         {
             _pool.Remove(info);
+            _exitsInProgress++;
             lostJob = info.CurrentJobId;
             lostExecution = info.CurrentExecutionId;
-            reason = info.ExitReason ?? WorkerLossReason.ProcessExited;
+            reason = info.ExitReason ?? (_stopping && info.TerminateRequested ? WorkerLossReason.HostStopping : WorkerLossReason.ProcessExited);
             info.CurrentJobId = null;
             info.CurrentExecutionId = null;
 
@@ -173,6 +177,7 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
         {
             WorkerLostJob?.Invoke(new WorkerLostJob(info.Pid, lostJob, lostExecution ?? "", reason));
         }
+        lock (_lock) _exitsInProgress--;
         info.Process.Dispose();
         ReplenishPool();
     }
@@ -430,6 +435,48 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
     {
         info.Process.StandardInput.WriteLine(WorkerProtocol.Encode(command));
         info.Process.StandardInput.Flush();
+    }
+
+    /// <summary>
+    /// Stops replacing workers and waits up to <paramref name="drain"/> for running jobs to finish. Workers that are still
+    /// busy are told to give their job back, and killed if they do not. Every WorkerLostJob event has been raised on return.
+    /// </summary>
+    public async Task ShutdownAsync(TimeSpan drain)
+    {
+        _stopping = true;
+        var busy = BusyWorkers();
+        if (busy.Count > 0) _logger.LogInformation("Stopping: waiting up to {Drain} for {Count} running job(s)", drain, busy.Count);
+        if (await WaitUntilAsync(() => BusyWorkers().Count == 0, drain)) return;
+
+        foreach (var w in BusyWorkers())
+        {
+            _logger.LogWarning("Job {JobId} on worker {Pid} did not finish in time; returning it to the queue.", w.CurrentJobId, w.Pid);
+            lock (_lock) w.TerminateRequested = true;
+            try { WriteCommand(w, WorkerCommand.Terminate); }
+            catch (Exception ex) { _logger.LogWarning(ex, "Failed to terminate worker {Pid}", w.Pid); }
+        }
+        if (await WaitUntilAsync(() => BusyWorkers().Count == 0, TerminateGrace)) return;
+
+        foreach (var w in BusyWorkers()) KillWorker(w.Pid, null, WorkerLossReason.HostStopping);
+        await WaitUntilAsync(() => BusyWorkers().Count == 0, TerminateGrace);
+    }
+
+    private List<WorkerProcessInfo> BusyWorkers()
+    {
+        lock (_lock) return _pool.Where(w => w.CurrentJobId is not null).ToList();
+    }
+
+    private async Task<bool> WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
+    {
+        var start = _time.GetTimestamp();
+        while (true)
+        {
+            bool settled;
+            lock (_lock) settled = _exitsInProgress == 0 && condition();
+            if (settled) return true;
+            if (_time.GetElapsedTime(start) >= timeout) return false;
+            await Task.Delay(TimeSpan.FromMilliseconds(50), _time);
+        }
     }
 
     public void Dispose()

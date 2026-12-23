@@ -32,6 +32,12 @@ public interface IJobRepository
     /// </summary>
     Task<bool> AbortJobAsync(string jobId, string executionId, string? error, CancellationToken ct = default);
 
+    /// <summary>
+    /// Gives the job back to the queue through no fault of its own (e.g. the Host is stopping): Pending again, due now,
+    /// without using a retry. Returns false, changing nothing, if <paramref name="executionId"/> no longer owns the job.
+    /// </summary>
+    Task<bool> ReleaseJobAsync(string jobId, string executionId, CancellationToken ct = default);
+
     /// <summary>Returns expired Processing jobs to Pending (or Failed when retries are exhausted). Returns the number of jobs reclaimed.</summary>
     Task<int> ReclaimExpiredLeasesAsync(CancellationToken ct = default);
 

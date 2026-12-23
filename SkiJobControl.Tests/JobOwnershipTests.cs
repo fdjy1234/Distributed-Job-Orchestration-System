@@ -39,6 +39,7 @@ public abstract class JobOwnershipContract
             Assert.False(await Repo.CompleteJobAsync("J", id));
             Assert.Null(await Repo.FailJobAsync("J", id, "Cancelled"));
             Assert.False(await Repo.AbortJobAsync("J", id, "Terminated"));
+            Assert.False(await Repo.ReleaseJobAsync("J", id));
         }
 
         var job = await Repo.GetJobByIdAsync("J");
@@ -74,6 +75,18 @@ public abstract class JobOwnershipContract
         Assert.True(await Repo.AbortJobAsync("ABORT", second.ExecutionId!, "Terminated by operator"));
         var aborted = await Repo.GetJobByIdAsync("ABORT");
         Assert.Equal((JobStatus.Failed, "Terminated by operator"), (aborted!.Status, aborted.LastError));
+    }
+
+    protected async Task Owner_CanReleaseWithoutUsingARetryCore()
+    {
+        await Repo.EnqueueJobAsync(new Job { JobId = "J", JobType = "noop", Payload = "{}", MaxRetries = 0 });
+        var id = (await Repo.DequeueJobAsync("node-1", Lease))!.ExecutionId!;
+
+        Assert.True(await Repo.ReleaseJobAsync("J", id));
+
+        var job = (await Repo.GetJobByIdAsync("J"))!;
+        Assert.Equal((JobStatus.Pending, 0, null, null, null), (job.Status, job.RetryCount, job.WorkerId, job.ExecutionId, job.LeaseExpireUtc));
+        Assert.Equal("J", (await Repo.DequeueJobAsync("node-2", Lease))?.JobId); // due at once
     }
 
     /// <summary>The largest values <c>POST /api/jobs</c> accepts must fit in every store.</summary>
@@ -127,6 +140,7 @@ public sealed class FileJobOwnershipTests : JobOwnershipContract, IDisposable
 
     [Fact] public Task StaleExecution_CannotChangeTheJob() => StaleExecution_CannotChangeTheJobCore();
     [Fact] public Task FinishedJob_CannotBeChangedByItsOwnExecution() => FinishedJob_CannotBeChangedByItsOwnExecutionCore();
+    [Fact] public Task Owner_CanReleaseWithoutUsingARetry() => Owner_CanReleaseWithoutUsingARetryCore();
     [Fact] public Task Owner_CanFailWithRetry_AndAbortWithoutRetry() => Owner_CanFailWithRetry_AndAbortWithoutRetryCore();
     [Theory, InlineData('a'), InlineData('中')] public Task LargestJobTheApiAccepts_IsStoredUnchanged(char payloadChar) => LargestJobTheApiAccepts_IsStoredUnchangedCore(payloadChar);
     [Fact] public Task LongError_IsTruncated_AndTheFailureIsStillRecorded() => LongError_IsTruncated_AndTheFailureIsStillRecordedCore();
@@ -158,6 +172,7 @@ public sealed class OracleJobOwnershipTests : JobOwnershipContract
 
     [OracleFact] public Task StaleExecution_CannotChangeTheJob() => StaleExecution_CannotChangeTheJobCore();
     [OracleFact] public Task FinishedJob_CannotBeChangedByItsOwnExecution() => FinishedJob_CannotBeChangedByItsOwnExecutionCore();
+    [OracleFact] public Task Owner_CanReleaseWithoutUsingARetry() => Owner_CanReleaseWithoutUsingARetryCore();
     [OracleFact] public Task Owner_CanFailWithRetry_AndAbortWithoutRetry() => Owner_CanFailWithRetry_AndAbortWithoutRetryCore();
     [OracleTheory, InlineData('a'), InlineData('中')] public Task LargestJobTheApiAccepts_IsStoredUnchanged(char payloadChar) => LargestJobTheApiAccepts_IsStoredUnchangedCore(payloadChar);
     [OracleFact] public Task LongError_IsTruncated_AndTheFailureIsStillRecorded() => LongError_IsTruncated_AndTheFailureIsStillRecordedCore();

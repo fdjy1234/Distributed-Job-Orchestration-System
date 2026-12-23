@@ -1,8 +1,10 @@
 using System.Threading.Channels;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using SkiJobControl.Core.Models;
 using SkiJobControl.Core.Repositories;
+using SkiJobControl.Host.Options;
 
 namespace SkiJobControl.Host;
 
@@ -16,6 +18,8 @@ public sealed class HostService : BackgroundService
     private readonly JobMaintenance _maintenance;
     private readonly ConsoleSessionClient _session;
     private readonly HostMetrics _metrics;
+    private readonly NodeControlState _state;
+    private readonly SkiHostOptions _options;
 
     // Worker events fire on process/IO threads; queue them so repository I/O is awaited and logged, not fire-and-forget.
     private readonly Channel<Func<CancellationToken, Task>> _work = Channel.CreateUnbounded<Func<CancellationToken, Task>>();
@@ -27,7 +31,9 @@ public sealed class HostService : BackgroundService
         JobDispatcher dispatcher,
         JobMaintenance maintenance,
         ConsoleSessionClient session,
-        HostMetrics metrics)
+        HostMetrics metrics,
+        NodeControlState state,
+        IOptions<SkiHostOptions> options)
     {
         _logger = logger;
         _processManager = processManager;
@@ -36,6 +42,8 @@ public sealed class HostService : BackgroundService
         _maintenance = maintenance;
         _session = session;
         _metrics = metrics;
+        _state = state;
+        _options = options.Value;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -52,13 +60,24 @@ public sealed class HostService : BackgroundService
         });
         _processManager.Initialize();
 
+        // Everything but the dispatcher outlives the stop request, so jobs that are finishing keep their lease.
+        using var drained = new CancellationTokenSource();
+        var workQueue = ProcessWorkQueueAsync(drained.Token);
+
         // Job polling is independent of the Console connection: jobs keep running if the Console is down.
-        await Task.WhenAll(
-            _dispatcher.RunAsync(stoppingToken),
-            _maintenance.RunAsync(stoppingToken),
-            _session.RunAsync(stoppingToken),
-            ProcessWorkQueueAsync(stoppingToken),
-            RunHealthCheckLoopAsync(stoppingToken));
+        var background = Task.WhenAll(
+            _maintenance.RunAsync(drained.Token),
+            _session.RunAsync(drained.Token),
+            RunHealthCheckLoopAsync(drained.Token));
+        using var showDraining = stoppingToken.Register(_state.Drain);
+
+        await _dispatcher.RunAsync(stoppingToken); // returns once stopping, with no hand-over in progress
+        await _processManager.ShutdownAsync(_options.ShutdownDrain);
+
+        _work.Writer.Complete();
+        await workQueue; // records the jobs of killed workers
+        drained.Cancel();
+        await background;
     }
 
     private static readonly TimeSpan HealthCheckInterval = TimeSpan.FromSeconds(10);
@@ -119,6 +138,15 @@ public sealed class HostService : BackgroundService
             // Operator intent: fail permanently, do not retry.
             if (await _jobRepository.AbortJobAsync(lost.JobId, lost.ExecutionId, "Terminated by operator", ct))
                 _logger.LogWarning("Job {JobId} marked Failed (terminated by operator on worker {Pid})", lost.JobId, lost.ProcessId);
+            else
+                LogNoLongerOwned(lost);
+            return;
+        }
+
+        if (lost.Reason == WorkerLossReason.HostStopping)
+        {
+            if (await _jobRepository.ReleaseJobAsync(lost.JobId, lost.ExecutionId, ct))
+                _logger.LogInformation("Job {JobId} returned to the queue (Host is stopping)", lost.JobId);
             else
                 LogNoLongerOwned(lost);
             return;

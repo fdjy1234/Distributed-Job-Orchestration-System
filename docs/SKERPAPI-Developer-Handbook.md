@@ -35,7 +35,8 @@ dotnet test SkiJobControl.Tests
 | `Host` | `MinPoolSize` | 2 | 可由 Console `scale` 動態調整 |
 | `Host` | `NodeId` | 機器名+亂數 | 建議固定；限英數與 `_ . : -`，≤128 字元 |
 | `Host` | `JobTimeoutSeconds` | 300 | 超時殺 Worker 並重排 |
-| `Host` | `LeaseSeconds` / `LeaseRenewIntervalSeconds` / `ReclaimIntervalSeconds` | 60 / 20 / 30 | 租約機制 |
+| `Host` | `LeaseSeconds` / `LeaseRenewIntervalSeconds` / `ReclaimIntervalSeconds` | 60 / 20 / 30 | 租約機制；續租間隔不得超過租約的一半，否則啟動失敗 |
+| `Host` | `ShutdownDrainSeconds` | 30 | 停機時等待執行中任務完成的秒數；逾時的任務會歸還佇列且不扣重試。Docker `stop_grace_period`、systemd `TimeoutStopSec`、Kubernetes `terminationGracePeriodSeconds` 至少要比此值多 15 秒，否則會被強制關閉 |
 | `Host` | `PollIntervalMs` / `StatusIntervalMs` | 3000 / 2000 | |
 | `Repository` | `Provider` | File | `File` 或 `Oracle` |
 | `Repository` | `JobsFilePath` | jobs_mock.json | File provider；相對路徑以各程式的執行檔目錄為基準，資料夾不存在會自動建立。**Console 與 Host 必須指向同一個檔案**，否則 UI 新增的任務不會被 Host 取走 |
@@ -142,6 +143,7 @@ await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
 | `WorkerProtocolTests` | 編解碼、非協定行忽略 |
 | `WorkerLoopTests` | 以記憶體 stdin/stdout 驗證完整任務流程、取消、busy 拒絕、未知任務類型失敗、租約遺失時不影響新擁有者 |
 | `WorkerProcessManagerTests` | 以真實子行程驗證啟動失敗退避、未就緒不派工、啟動逾時、縮減與關閉 |
+| `HostShutdownTests` | 以真實 `HostService` 與 Worker 行程驗證停機：等待任務完成、逾時歸還；Host 設定檢查 |
 | `JobDispatcherTests` / `JobMaintenanceTests` | Moq `IWorkerPool` + `IJobRepository`，含 Pause/Drain、租約遺失取消、回收間隔 |
 | `NodeSessionManagerTests` | 會話取代、序列化寫入、過期清理 |
 | `ConsoleApiTests` | `WebApplicationFactory`：API Key 401/204、`/health`、Jobs API、`/api/jobs/mock`（批次入列、400 驗證、401）、gRPC OpenSession + REST 指令端到端、gRPC 未授權 |

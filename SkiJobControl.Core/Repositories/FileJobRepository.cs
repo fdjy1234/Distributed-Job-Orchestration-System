@@ -196,6 +196,21 @@ public class FileJobRepository : IJobRepository
         });
     }
 
+    public Task<bool> ReleaseJobAsync(string jobId, string executionId, CancellationToken ct = default)
+    {
+        return RunLocked(jobs =>
+        {
+            var job = FindOwned(jobs, jobId, executionId);
+            if (job is null) return (false, false);
+            job.Status = JobStatus.Pending;
+            job.WorkerId = null;
+            job.ExecutionId = null;
+            job.LeaseExpireUtc = null;
+            job.UpdateTimeUtc = NowUtc;
+            return (true, true);
+        });
+    }
+
     public Task<int> ReclaimExpiredLeasesAsync(CancellationToken ct = default)
     {
         return RunLocked(jobs =>

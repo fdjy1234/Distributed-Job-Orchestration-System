@@ -13,6 +13,8 @@ public sealed class WorkerLoop
 {
     public const string LeaseLostError = "Lease lost; result discarded";
 
+    public const string ReleasedError = "Host is stopping; job returned to the queue";
+
     private readonly IJobRepository _repository;
     private readonly JobHandlerRegistry _handlers;
     private readonly TextReader _input;
@@ -23,6 +25,7 @@ public sealed class WorkerLoop
     private Task? _jobTask;
     private string? _currentJobId;
     private string? _currentExecutionId;
+    private volatile bool _terminating;
 
     public WorkerLoop(IJobRepository repository, JobHandlerRegistry handlers, TextReader input, TextWriter output)
     {
@@ -54,6 +57,7 @@ public sealed class WorkerLoop
                         if (command.ExecutionId is not null && command.ExecutionId == _currentExecutionId) _jobCts?.Cancel();
                         break;
                     case WorkerProtocol.CmdTerminate:
+                        _terminating = true;
                         _jobCts?.Cancel();
                         await AwaitJobAsync();
                         return;
@@ -117,6 +121,14 @@ public sealed class WorkerLoop
             var error = ex is OperationCanceledException ? "Cancelled" : ex.Message;
             try
             {
+                if (_terminating && ct.IsCancellationRequested)
+                {
+                    // The Host asked this worker to go away; that is not the job's fault, so it keeps its retries.
+                    var released = await _repository.ReleaseJobAsync(jobId, executionId, CancellationToken.None);
+                    Send(WorkerMessage.JobFailed(jobId, released ? ReleasedError : LeaseLostError));
+                    return;
+                }
+
                 // No effect when the lease was lost, so cancelling a stale execution never disturbs the new owner.
                 if (await _repository.FailJobAsync(jobId, executionId, error, CancellationToken.None) is null)
                 {

@@ -12,6 +12,10 @@ builder.Services.AddOptions<SkiHostOptions>()
     .ValidateDataAnnotations()
     .ValidateOnStart();
 
+// Leave room after the drain for workers to hand back their jobs.
+builder.Services.AddOptions<HostOptions>().Configure<IOptions<SkiHostOptions>>(
+    (host, ski) => host.ShutdownTimeout = ski.Value.ShutdownDrain + TimeSpan.FromSeconds(15));
+
 var repoOptions = builder.Configuration.GetSection(JobRepositoryOptions.SectionName).Get<JobRepositoryOptions>() ?? new JobRepositoryOptions();
 var jobRepository = JobRepositoryFactory.Create(repoOptions);
 builder.Services.AddSingleton(jobRepository);

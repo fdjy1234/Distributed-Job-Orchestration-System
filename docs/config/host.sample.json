@@ -10,6 +10,7 @@
     "LeaseSeconds": 60,
     "LeaseRenewIntervalSeconds": 20,
     "ReclaimIntervalSeconds": 30,
+    "ShutdownDrainSeconds": 30,
     "PollIntervalMs": 3000,
     "StatusIntervalMs": 2000
   },
