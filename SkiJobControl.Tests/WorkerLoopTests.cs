@@ -14,7 +14,7 @@ public class WorkerLoopTests : IDisposable
     private readonly string _file = Path.Combine(Path.GetTempPath(), $"worker_loop_{Guid.NewGuid():N}.json");
     private readonly FileJobRepository _repo;
     private readonly ChannelTextReader _stdin = new();
-    private readonly StringWriter _stdout = new();
+    private readonly LockedStringWriter _stdout = new();
 
     public WorkerLoopTests()
     {
@@ -223,6 +223,22 @@ public class WorkerLoopTests : IDisposable
     public void Dispose()
     {
         if (File.Exists(_file)) File.Delete(_file);
+    }
+
+    /// <summary>The loop writes lines while the test polls <see cref="ToString"/>; StringWriter alone is not thread-safe.</summary>
+    private sealed class LockedStringWriter : StringWriter
+    {
+        private readonly object _lock = new();
+
+        public override void WriteLine(string? value)
+        {
+            lock (_lock) base.WriteLine(value);
+        }
+
+        public override string ToString()
+        {
+            lock (_lock) return base.ToString();
+        }
     }
 
     /// <summary>TextReader fed from a channel, so tests can push stdin lines while the loop is running.</summary>
