@@ -66,7 +66,11 @@ public class JobControlServiceImplementation : JobControlService.JobControlServi
                     continue;
                 }
 
+                // Taken out first: results are for whoever sent the command, not part of the node's lasting status.
+                var results = status.CommandResults.ToList();
+                status.CommandResults.Clear();
                 _sessionManager.UpdateStatus(nodeId, status);
+                await ReportCommandResultsAsync(nodeId, results, closer.Token);
                 // A status read just before the session was dropped must not reach the UI.
                 closer.Token.ThrowIfCancellationRequested();
                 _metrics.StatusUpdates.Add(1);
@@ -117,6 +121,20 @@ public class JobControlServiceImplementation : JobControlService.JobControlServi
                 await _events.WriteAsync(SystemEventLevel.Warn, $"Node disconnected (command write failed): {nodeId}");
                 _workerStates.Forget(nodeId);
             }
+        }
+    }
+
+    private async Task ReportCommandResultsAsync(string nodeId, List<CommandResult> results, CancellationToken ct)
+    {
+        foreach (var result in results)
+        {
+            if (_sessionManager.TryCompleteCommand(nodeId, result)) continue;
+
+            // The request gave up waiting; the operator was told the command is unconfirmed.
+            await _events.WriteAsync(
+                result.Applied ? SystemEventLevel.Info : SystemEventLevel.Warn,
+                $"Late reply from {nodeId}: command {result.CommandId} " + (result.Applied ? "applied" : $"rejected: {result.Message}"),
+                ct);
         }
     }
 

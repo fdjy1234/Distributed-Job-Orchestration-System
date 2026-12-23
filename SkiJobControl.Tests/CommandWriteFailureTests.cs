@@ -132,7 +132,7 @@ public class CommandWriteFailureTests : IClassFixture<WriteFailureConsoleFactory
         await WaitUntil(() => sessions.GetActiveNodes().Contains(node));
         await WaitUntil(() => _factory.Broadcaster.Events.Last(e => e.EndsWith(":" + node)) == "status:" + node);
         Assert.True(_factory.Events.Has(SystemEventLevel.Info, $"Node connected: {node}"));
-        Assert.Equal(HttpStatusCode.OK, (await Client().PostAsync($"/api/control/nodes/{node}/pause", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, (await Client().PostAsync($"/api/control/nodes/{node}/pause", null)).StatusCode);
         Assert.True(await call2.ResponseStream.MoveNext(new CancellationTokenSource(5000).Token));
         Assert.Equal(ControlCommand.PayloadOneofCase.PauseNode, call2.ResponseStream.Current.PayloadCase);
 

@@ -69,7 +69,7 @@ public sealed class HostService : BackgroundService
             _maintenance.RunAsync(drained.Token),
             _session.RunAsync(drained.Token),
             RunHealthCheckLoopAsync(drained.Token));
-        using var showDraining = stoppingToken.Register(_state.Drain);
+        using var markStopping = stoppingToken.Register(_state.Stop);
 
         await _dispatcher.RunAsync(stoppingToken); // returns once stopping, with no hand-over in progress
         await _processManager.ShutdownAsync(_options.ShutdownDrain);

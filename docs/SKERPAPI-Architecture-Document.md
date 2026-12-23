@@ -71,12 +71,12 @@ graph TB
 | `INodeStatusBroadcaster` | SignalR 廣播抽象；群組 `nodes:all`、`node:{id}`；事件 `UpdateNodeStatus`、`NodeDisconnected` |
 | `ISystemEventLog` (`SignalRSystemEventLog`) | Web UI「系統事件 Log」：以 `AppendSystemLog {level, message, timestamp}` 推送給 `nodes:all` 群組（詳見 3.5）；推送失敗只記 Debug，不影響 gRPC 會話或 API |
 | `NodeHub` (`/hubs/node`) | `SubscribeToAll` / `SubscribeToNode(id)` 與對應的 Unsubscribe；需 API Key |
-| `ControlController` | `GET /api/control/nodes`, `GET nodes/{id}`, `POST terminate`, `POST nodes/{id}/pause`、`resume`、`drain`、`scale` |
+| `ControlController` | `GET /api/control/nodes`, `GET nodes/{id}`, `POST terminate`, `POST nodes/{id}/pause`、`resume`、`drain`、`scale`。指令端點等待 Host 回報：200 已套用、409 Host 拒絕（`detail` 為原因）、202 逾時未確認（可能仍會生效；舊版 Host 不回報，一律為 202）、404 節點未連線 |
 | `JobsController` | `GET /api/jobs/stats`, `GET /api/jobs?status&take`, `GET /api/jobs/{id}`, `POST /api/jobs`, `POST /api/jobs/{id}/retry`, `POST /api/jobs/mock`（批次產生模擬任務：`count` 1–200、`prefix`、`jobType`、`durationMs`；JobId 為 `{PREFIX}_{yyyyMMddHHmmss}_{seq}`） |
 | `Auth/*` | 共用 API Key：REST `X-Api-Key`、SignalR `access_token`（僅 `/hubs/*`）、gRPC metadata `x-api-key`；`SecurityStartupValidator` 於非 Development 強制 Key ≥16 字元 |
 | `Middleware/SecurityHeadersMiddleware` | CSP、`X-Frame-Options`、`nosniff`、`Referrer-Policy`、COOP、Permissions-Policy |
 | `AuditLogger` | 類別 `SkiJobControl.Audit`（EventId 9000）：記錄任務新增/重試/批次模擬、節點指令的操作者、IP、結果 |
-| `Telemetry/*` | Meter `SkiJobControl.Console`（skijob.console.nodes_connected、workers_active、status_updates、commands_sent）、`ClusterHealthCheck` |
+| `Telemetry/*` | Meter `SkiJobControl.Console`（skijob.console.nodes_connected、workers_active、status_updates、commands_sent，其 `result` 標籤為 applied / rejected / unconfirmed / node_not_found）、`ClusterHealthCheck` |
 | Kestrel | `Console:HttpPort`(HTTP/1.1) + `Console:GrpcPort`(HTTP/2)；設定 `CertificatePath` 即啟用 TLS |
 | `wwwroot/` | `index.html` + `js/app.js` + `css/site.css`；SignalR client 本地化於 `lib/signalr`。統計卡、新增任務、產生模擬 Job、節點卡（Pause/Resume/Drain/Scale/Kill）、系統事件 Log（保留最新 300 筆） |
 
@@ -129,7 +129,7 @@ HealthCheck | SessionAlive=True | SessionUptimeSec=70 | LastStatusSentSecAgo=1.9
 `JobControlService.OpenSession(stream NodeStatus) returns (stream ControlCommand)`
 * `NodeStatus`：node_id, cpu_usage, ram_usage_mb（Host + 所有 Worker）, active_workers, workers[], paused, draining, pool_size, host_name, version。
 * `WorkerInfo`：process_id, job_id, status（`Starting` / `Idle` / `Assigned` / `Running` / `Exiting`）, job_started_at_unix_ms（未執行時為 0）, progress（0–100）。
-* `ControlCommand`：command_id + payload：`terminate_worker{process_id, job_id}`、`pause_node`、`resume_node`、`scale_pool{pool_size}`、`drain_node`。
+* `ControlCommand`：command_id + payload：`terminate_worker{process_id, job_id}`、`pause_node`、`resume_node`、`scale_pool{pool_size}`、`drain_node`。Host 以 `NodeStatus.command_results`（`CommandResult`：command_id, applied, message）回報結果，處理後立即送出，不等 `StatusIntervalMs`。
 
 ## 3. 流程
 
@@ -187,10 +187,11 @@ sequenceDiagram
     participant C as Console
     participant H as Host
     UI->>C: POST /api/control/nodes/{id}/scale {poolSize} (X-Api-Key)
-    C->>C: NodeSessionManager.SendCommandAsync
+    C->>C: NodeSessionManager.ExecuteCommandAsync
     C->>H: gRPC ControlCommand{scale_pool}
     H->>H: WorkerProcessManager.Scale(n)
-    H-->>C: NodeStatus (pool_size=n)
+    H-->>C: NodeStatus (pool_size=n, command_results)
+    C-->>UI: 200 Applied / 409 Rejected / 202 Unconfirmed
     C-->>UI: SignalR UpdateNodeStatus (group nodes:all / node:{id})
 ```
 
@@ -209,7 +210,8 @@ Console 將操作與叢集事件推送到 Web UI 下方的「系統事件 Log」
 | `JobControlServiceImplementation` | `{node} Worker {pid} => {status} (Job: {id})`，僅在狀態或任務變化時寫入（`WorkerStateTracker` 以節點 + PID 去重） | info |
 | `StaleSessionSweeper` | `Node timed out (no status for {n}s), removed: {id}`（串流仍開著但停止回報，例如 Host 當機或網路半斷；同時關閉該串流） | warn |
 | `JobControlServiceImplementation` | `Session error on node {id}: ...` | error |
-| `ControlController` | `Command {Type} sent to {node}` / `Command {Type} failed: node {id} not connected` | info / warn |
+| `ControlController` | `Command {Type} applied by {node}` / `... rejected by {node}: {原因}` / `... sent to {node}, but not confirmed within {n}s (id {command_id})` / `Command {Type} failed: node {id} not connected` | info / warn / warn / warn |
+| `JobControlServiceImplementation` | `Late reply from {node}: command {id} applied` / `rejected: {原因}`（API 逾時後才收到的回報） | info / warn |
 | `JobsController` | `Job queued: {id}`、`Mock jobs queued: {n} (prefix=..., type=...)` | info |
 
 Web UI 另會寫入本機事件（SignalR 連線成功/中斷/重連、產生 Job 結果）。

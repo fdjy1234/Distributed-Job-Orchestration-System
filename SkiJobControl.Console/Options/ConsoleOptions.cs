@@ -24,6 +24,11 @@ public sealed class ConsoleOptions
     [Range(5, 3600)]
     public int StaleNodeTimeoutSeconds { get; set; } = 15;
 
+    /// <summary>How long a control request waits for the Host to report what it did with the command.</summary>
+    [Range(1, 60)]
+    public int CommandTimeoutSeconds { get; set; } = 5;
+
+    public TimeSpan CommandTimeout => TimeSpan.FromSeconds(CommandTimeoutSeconds);
     public TimeSpan StaleNodeTimeout => TimeSpan.FromSeconds(StaleNodeTimeoutSeconds);
 }
 

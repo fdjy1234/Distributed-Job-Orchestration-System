@@ -26,6 +26,7 @@ dotnet test SkiJobControl.Tests
 | `Console` | `HttpPort` / `GrpcPort` | 5249 / 5250 | UI+REST+SignalR / gRPC |
 | `Console` | `CertificatePath`, `CertificatePassword` | — | 設定後啟用 TLS |
 | `Console` | `StaleNodeTimeoutSeconds` | 15 | 多久未回報視為斷線 |
+| `Console` | `CommandTimeoutSeconds` | 5 | 遠端指令等待 Host 回報結果的秒數，逾時回 202（未確認） |
 | `Security` | `ApiKey` | — | 非 Development 環境必填且 ≥ 16 字元，否則啟動失敗 |
 | `Security` | `AllowAnonymous` | false | 僅在前端代理已驗證時設 true，允許非 Development 無 Key 啟動 |
 | `Security` | `RateLimitPerMinute` | 300 | `/api/*` 每個來源 IP 每分鐘上限（0 = 停用），超過回 429 |
@@ -115,7 +116,7 @@ docker compose up --scale host=3
 ### 4.2 新增遠端指令
 1. `job_control.proto` 的 `ControlCommand.payload` 新增訊息；建置產生程式碼。
 2. `ControlController` 新增端點呼叫 `SendAsync`。
-3. `ConsoleSessionClient.HandleCommand` 新增 case；若牽涉行程池，於 `IWorkerPool` / `WorkerProcessManager` 擴充。
+3. `ConsoleSessionClient.HandleCommand` 新增 case，無法執行時回傳 `Rejected(command, 原因)`；若牽涉行程池，於 `IWorkerPool` / `WorkerProcessManager` 擴充。
 4. Web UI：在 `wwwroot/js/app.js` 的 `actions` 加入處理函式，並在 `renderNodes()` 產生帶 `data-action` 的按鈕（CSP 禁止 inline `onclick`）。
 5. `ControlController.SendAsync` 已統一處理稽核、指標與系統事件 Log，不需另外寫入。
 
@@ -147,6 +148,7 @@ await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
 | `JobDispatcherTests` / `JobMaintenanceTests` | Moq `IWorkerPool` + `IJobRepository`，含 Pause/Drain、租約遺失取消、回收間隔 |
 | `NodeSessionManagerTests` | 會話取代、序列化寫入、過期清理 |
 | `ConsoleApiTests` | `WebApplicationFactory`：API Key 401/204、`/health`、Jobs API、`/api/jobs/mock`（批次入列、400 驗證、401）、gRPC OpenSession + REST 指令端到端、gRPC 未授權 |
+| `CommandResultTests` | 遠端指令的 200 / 409 / 202 回應、遲到的回報、實際 Host 用戶端的回報 |
 | `SystemEventLogTests` | 節點連線/斷線事件、Worker 狀態變化只寫一次、模擬任務與指令事件 |
 | `StaleNodeEventLogTests` / `WorkerStateTrackerTests` | 逾時節點寫入警告並清除 Worker 狀態；狀態去重與依節點清除 |
 | `SecurityTests` / `RateLimitTests` | 安全標頭與 CSP、query token 僅限 `/hubs`、輸入驗證 400、Retry 409/204、非法 NodeId、啟動安全檢查、429 限流 |

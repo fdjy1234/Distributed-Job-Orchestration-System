@@ -6,6 +6,17 @@ namespace SkiJobControl.Console.Services;
 
 public sealed record NodeInfo(string NodeId, string Peer, DateTimeOffset ConnectedAtUtc, DateTimeOffset LastSeenUtc, NodeStatus? LastStatus);
 
+public enum CommandOutcome
+{
+    /// <summary>The Host carried out the command.</summary>
+    Applied,
+    /// <summary>The Host refused the command or could not carry it out.</summary>
+    Rejected,
+    /// <summary>The command was sent but no result came back in time. It may still take effect.</summary>
+    Unconfirmed,
+    NodeNotFound,
+}
+
 /// <summary>Why the Console ended a node's gRPC stream on its own.</summary>
 public enum SessionCloseReason
 {
@@ -64,6 +75,7 @@ public class NodeSessionManager
     }
 
     private readonly ConcurrentDictionary<string, Session> _sessions = new();
+    private readonly ConcurrentDictionary<string, (string NodeId, TaskCompletionSource<CommandResult> Reply)> _pendingCommands = new();
     private readonly TimeProvider _time;
 
     public NodeSessionManager(TimeProvider? timeProvider = null)
@@ -135,6 +147,35 @@ public class NodeSessionManager
             session.WriteLock.Release();
         }
     }
+
+    /// <summary>Sends a command and waits for the Host to report what it did with it.</summary>
+    /// <param name="ct">Only cancels sending: once a command is out, its outcome is awaited so it can be recorded.</param>
+    public async Task<(CommandOutcome Outcome, string Message)> ExecuteCommandAsync(
+        string nodeId, ControlCommand command, TimeSpan timeout, CancellationToken ct = default)
+    {
+        var reply = new TaskCompletionSource<CommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingCommands[command.CommandId] = (nodeId, reply); // before sending: the reply can be faster than we are
+        try
+        {
+            if (!await SendCommandAsync(nodeId, command, ct)) return (CommandOutcome.NodeNotFound, "");
+            var result = await reply.Task.WaitAsync(timeout, _time, CancellationToken.None);
+            return (result.Applied ? CommandOutcome.Applied : CommandOutcome.Rejected, result.Message);
+        }
+        catch (TimeoutException)
+        {
+            return (CommandOutcome.Unconfirmed, "");
+        }
+        finally
+        {
+            _pendingCommands.TryRemove(command.CommandId, out _);
+        }
+    }
+
+    /// <summary>Hands a Host's result to the waiting request. Returns false if nobody waits for it (any more) from this node.</summary>
+    public bool TryCompleteCommand(string nodeId, CommandResult result) =>
+        _pendingCommands.TryGetValue(result.CommandId, out var pending)
+        && pending.NodeId == nodeId
+        && pending.Reply.TrySetResult(result);
 
     public IEnumerable<string> GetActiveNodes() => _sessions.Keys;
 
