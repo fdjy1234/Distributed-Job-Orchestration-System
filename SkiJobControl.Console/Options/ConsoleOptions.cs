@@ -32,6 +32,10 @@ public sealed class ConsoleOptions
     [Range(1, 3600)]
     public int QueueMetricsIntervalSeconds { get; set; } = 15;
 
+    /// <summary>Succeeded and Failed jobs are deleted this many days after their last update; 0 keeps them forever.</summary>
+    [Range(0, 3650)]
+    public int JobRetentionDays { get; set; } = 30;
+
     public TimeSpan CommandTimeout => TimeSpan.FromSeconds(CommandTimeoutSeconds);
     public TimeSpan StaleNodeTimeout => TimeSpan.FromSeconds(StaleNodeTimeoutSeconds);
 }

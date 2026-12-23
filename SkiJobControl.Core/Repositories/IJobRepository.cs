@@ -53,6 +53,12 @@ public interface IJobRepository
     /// </summary>
     Task<bool> RequeueFailedJobAsync(string jobId, CancellationToken ct = default);
 
+    /// <summary>
+    /// Deletes up to <paramref name="limit"/> Succeeded or Failed jobs that were last updated before <paramref name="finishedBeforeUtc"/>.
+    /// Returns how many were deleted. Unfinished jobs are never deleted, however old they are.
+    /// </summary>
+    Task<int> DeleteFinishedJobsAsync(DateTime finishedBeforeUtc, int limit, CancellationToken ct = default);
+
     Task<Job?> GetJobByIdAsync(string jobId, CancellationToken ct = default);
 
     /// <summary>Adds a new job. Throws <see cref="InvalidOperationException"/> if the JobId already exists.</summary>

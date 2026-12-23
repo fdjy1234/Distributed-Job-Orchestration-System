@@ -28,6 +28,7 @@ dotnet test SkiJobControl.Tests
 | `Console` | `StaleNodeTimeoutSeconds` | 15 | 多久未回報視為斷線 |
 | `Console` | `CommandTimeoutSeconds` | 5 | 遠端指令等待 Host 回報結果的秒數，逾時回 202（未確認） |
 | `Console` | `QueueMetricsIntervalSeconds` | 15 | 為 `/metrics` 讀取佇列深度的間隔秒數；抓取 `/metrics` 本身不會查詢 Repository |
+| `Console` | `JobRetentionDays` | 30 | 成功或失敗的任務在最後更新後保留的天數，逾期**永久刪除**；0 為永久保留。Console 啟動時與之後每小時清理一次。任務刪除後，相同的 JobId 可再次使用 |
 | `Security` | `ApiKey` | — | 非 Development 環境必填且 ≥ 16 字元，否則啟動失敗 |
 | `Security` | `AllowAnonymous` | false | 僅在前端代理已驗證時設 true，允許非 Development 無 Key 啟動 |
 | `Security` | `RateLimitPerMinute` | 300 | `/api/*` 每個來源 IP 每分鐘上限（0 = 停用），超過回 429 |
@@ -154,6 +155,7 @@ await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
 | `ConsoleApiTests` | `WebApplicationFactory`：API Key 401/204、`/health`、Jobs API、`/api/jobs/mock`（批次入列、400 驗證、401）、gRPC OpenSession + REST 指令端到端、gRPC 未授權 |
 | `CommandResultTests` | 遠端指令的 200 / 409 / 202 回應、遲到的回報、實際 Host 用戶端的回報 |
 | `ConsoleQueueMetricsTests` / `HostMetricsEndpointTests` | Console 的佇列指標（抓取時不查 Repository、讀取失敗時不回報舊值）；真實 Host 行程的 `/metrics` 與任務執行時間 |
+| `JobCleanupTests` / `QueueStatsCacheTests` | 逾期任務的分批刪除、停用與失敗重試；統計查詢的共用、更新與失敗處理 |
 | `SystemEventLogTests` | 節點連線/斷線事件、Worker 狀態變化只寫一次、模擬任務與指令事件 |
 | `StaleNodeEventLogTests` / `WorkerStateTrackerTests` | 逾時節點寫入警告並清除 Worker 狀態；狀態去重與依節點清除 |
 | `SecurityTests` / `RateLimitTests` | 安全標頭與 CSP、query token 僅限 `/hubs`、輸入驗證 400、Retry 409/204、非法 NodeId、啟動安全檢查、429 限流 |

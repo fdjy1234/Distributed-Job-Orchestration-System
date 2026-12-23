@@ -264,6 +264,15 @@ public class FileJobRepository : IJobRepository
         });
     }
 
+    public Task<int> DeleteFinishedJobsAsync(DateTime finishedBeforeUtc, int limit, CancellationToken ct = default)
+    {
+        return RunLocked(jobs =>
+        {
+            var old = jobs.Where(j => j.Status is JobStatus.Succeeded or JobStatus.Failed && j.UpdateTimeUtc < finishedBeforeUtc).Take(limit).ToHashSet();
+            return (jobs.RemoveAll(old.Contains), old.Count > 0);
+        });
+    }
+
     public Task<IReadOnlyList<Job>> ListJobsAsync(JobStatus? status = null, int take = 100, CancellationToken ct = default)
     {
         return RunLocked<IReadOnlyList<Job>>(jobs => (jobs

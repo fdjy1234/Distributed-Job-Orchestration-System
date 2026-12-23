@@ -185,6 +185,26 @@ public abstract class JobRepositoryContract
         Assert.InRange(depth.OldestWait, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(30));
     }
 
+    protected async Task Cleanup_DeletesOldFinishedJobsOnly_UpToTheLimitCore()
+    {
+        foreach (var (id, retries) in new[] { ("OK_1", 3), ("OK_2", 3), ("FAILED", 0), ("RUNNING", 3) })
+        {
+            await Repo.EnqueueJobAsync(new Job { JobId = id, JobType = "noop", Payload = "{}", MaxRetries = retries });
+            var claim = (await Repo.DequeueJobAsync("node-1", Lease))!;
+            if (id.StartsWith("OK")) await Repo.CompleteJobAsync(id, claim.ExecutionId!);
+            if (id == "FAILED") await Repo.FailJobAsync(id, claim.ExecutionId!, "boom");
+        }
+        await Repo.EnqueueJobAsync(new Job { JobId = "WAITING", JobType = "noop", Payload = "{}" });
+
+        Assert.Equal(0, await Repo.DeleteFinishedJobsAsync(DateTime.UtcNow.AddMinutes(-5), 100)); // all too recent
+        var later = DateTime.UtcNow.AddMinutes(5);
+        Assert.Equal(2, await Repo.DeleteFinishedJobsAsync(later, 2));
+        Assert.Equal(1, await Repo.DeleteFinishedJobsAsync(later, 2));
+        Assert.Equal(0, await Repo.DeleteFinishedJobsAsync(later, 2));
+
+        Assert.Equal(["RUNNING", "WAITING"], (await Repo.ListJobsAsync()).Select(j => j.JobId).Order());
+    }
+
     /// <summary>The largest values <c>POST /api/jobs</c> accepts must fit in every store.</summary>
     protected async Task LargestJobTheApiAccepts_IsStoredUnchangedCore(char payloadChar)
     {
@@ -242,6 +262,7 @@ public sealed class FileJobRepositoryContractTests : JobRepositoryContract, IDis
     [Fact] public Task FailedJob_CanBeRequeuedWithAFreshRetryBudget() => FailedJob_CanBeRequeuedWithAFreshRetryBudgetCore();
     [Fact] public Task DuplicateId_IsRejected_AndQueriesFilterByStatus() => DuplicateId_IsRejected_AndQueriesFilterByStatusCore();
     [Fact] public Task QueueDepth_SeparatesDueFromScheduled_AndReportsTheLongestWait() => QueueDepth_SeparatesDueFromScheduled_AndReportsTheLongestWaitCore();
+    [Fact] public Task Cleanup_DeletesOldFinishedJobsOnly_UpToTheLimit() => Cleanup_DeletesOldFinishedJobsOnly_UpToTheLimitCore();
     [Fact] public Task Owner_CanReleaseWithoutUsingARetry() => Owner_CanReleaseWithoutUsingARetryCore();
     [Fact] public Task Owner_CanFailWithRetry_AndAbortWithoutRetry() => Owner_CanFailWithRetry_AndAbortWithoutRetryCore();
     [Theory, InlineData('a'), InlineData('中')] public Task LargestJobTheApiAccepts_IsStoredUnchanged(char payloadChar) => LargestJobTheApiAccepts_IsStoredUnchangedCore(payloadChar);
@@ -281,6 +302,7 @@ public sealed class OracleJobRepositoryContractTests : JobRepositoryContract
     [OracleFact] public Task FailedJob_CanBeRequeuedWithAFreshRetryBudget() => FailedJob_CanBeRequeuedWithAFreshRetryBudgetCore();
     [OracleFact] public Task DuplicateId_IsRejected_AndQueriesFilterByStatus() => DuplicateId_IsRejected_AndQueriesFilterByStatusCore();
     [OracleFact] public Task QueueDepth_SeparatesDueFromScheduled_AndReportsTheLongestWait() => QueueDepth_SeparatesDueFromScheduled_AndReportsTheLongestWaitCore();
+    [OracleFact] public Task Cleanup_DeletesOldFinishedJobsOnly_UpToTheLimit() => Cleanup_DeletesOldFinishedJobsOnly_UpToTheLimitCore();
     [OracleFact] public Task Owner_CanReleaseWithoutUsingARetry() => Owner_CanReleaseWithoutUsingARetryCore();
     [OracleFact] public Task Owner_CanFailWithRetry_AndAbortWithoutRetry() => Owner_CanFailWithRetry_AndAbortWithoutRetryCore();
     [OracleTheory, InlineData('a'), InlineData('中')] public Task LargestJobTheApiAccepts_IsStoredUnchanged(char payloadChar) => LargestJobTheApiAccepts_IsStoredUnchangedCore(payloadChar);

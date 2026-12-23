@@ -8,12 +8,12 @@ namespace SkiJobControl.Console.Telemetry;
 public sealed class ClusterHealthCheck : IHealthCheck
 {
     private readonly NodeSessionManager _sessions;
-    private readonly IJobRepository _repository;
+    private readonly QueueStatsCache _stats;
 
-    public ClusterHealthCheck(NodeSessionManager sessions, IJobRepository repository)
+    public ClusterHealthCheck(NodeSessionManager sessions, QueueStatsCache stats)
     {
         _sessions = sessions;
-        _repository = repository;
+        _stats = stats;
     }
 
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken ct = default)
@@ -21,7 +21,7 @@ public sealed class ClusterHealthCheck : IHealthCheck
         QueueStats stats;
         try
         {
-            stats = await _repository.GetQueueStatsAsync(ct);
+            stats = await _stats.GetAsync(ct);
         }
         catch (Exception ex)
         {

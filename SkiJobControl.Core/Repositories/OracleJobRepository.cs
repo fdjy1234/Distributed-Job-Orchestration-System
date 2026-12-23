@@ -220,6 +220,15 @@ public class OracleJobRepository : IJobRepository
         }
     }
 
+    public async Task<int> DeleteFinishedJobsAsync(DateTime finishedBeforeUtc, int limit, CancellationToken ct = default)
+    {
+        using var connection = await OpenAsync(ct);
+        return await connection.ExecuteAsync(new CommandDefinition(
+            "DELETE FROM jobs WHERE status IN (:succeeded, :failed) AND update_time < :finishedBefore AND ROWNUM <= :maxRows",
+            new { succeeded = (int)JobStatus.Succeeded, failed = (int)JobStatus.Failed, finishedBefore = finishedBeforeUtc, maxRows = limit },
+            cancellationToken: ct));
+    }
+
     public async Task<IReadOnlyList<Job>> ListJobsAsync(JobStatus? status = null, int take = 100, CancellationToken ct = default)
     {
         using var connection = await OpenAsync(ct);

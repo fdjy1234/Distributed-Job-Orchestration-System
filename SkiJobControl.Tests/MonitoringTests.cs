@@ -17,6 +17,8 @@ public sealed class MonitoringConsoleFactory : ConsoleApiFactory
 {
     public Mock<IJobRepository> Repo { get; } = new();
 
+    protected override IEnumerable<KeyValuePair<string, string?>> ExtraSettings => [new("Console:JobRetentionDays", "0")];
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         base.ConfigureWebHost(builder);
@@ -39,6 +41,8 @@ public class ConsoleQueueMetricsTests(MonitoringConsoleFactory factory) : IClass
         var client = factory.CreateClient();
         var sampler = factory.Services.GetServices<IHostedService>().OfType<QueueDepthSampler>().Single();
         await sampler.SampleOnceAsync(CancellationToken.None);
+        // The sampler also takes a sample of its own at startup, on another thread.
+        for (var i = 0; factory.Repo.Invocations.Count < 2 && i < 200; i++) await Task.Delay(25);
         factory.Repo.Invocations.Clear();
 
         var metrics = await client.GetStringAsync("/metrics");
