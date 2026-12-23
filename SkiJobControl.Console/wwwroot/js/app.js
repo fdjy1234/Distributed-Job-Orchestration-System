@@ -77,7 +77,8 @@
     async function command(path, body, confirmMsg) {
         if (confirmMsg && !confirm(confirmMsg)) return;
         try {
-            await api(path, { method: 'POST', body: body ? JSON.stringify(body) : undefined });
+            const r = await api(path, { method: 'POST', body: body ? JSON.stringify(body) : undefined });
+            if (r && r.outcome === 'Unconfirmed') alert('指令已送出，但節點尚未確認。請查看節點狀態與系統事件 Log。');
         } catch (err) {
             alert('指令失敗: ' + err.message);
         }

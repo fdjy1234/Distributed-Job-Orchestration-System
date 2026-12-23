@@ -3,7 +3,7 @@ using System.ComponentModel.DataAnnotations;
 namespace SkiJobControl.Host.Options;
 
 /// <summary>Bound from the <c>Host</c> configuration section.</summary>
-public sealed class SkiHostOptions
+public sealed class SkiHostOptions : IValidatableObject
 {
     public const string SectionName = "Host";
 
@@ -38,16 +38,35 @@ public sealed class SkiHostOptions
     [Range(5, 3600)]
     public int ReclaimIntervalSeconds { get; set; } = 30;
 
+    /// <summary>
+    /// How long a stopping Host waits for running jobs to finish before it returns them to the queue.
+    /// Whatever stops the Host (docker, systemd, Kubernetes) must allow about 15 seconds more than this.
+    /// </summary>
+    [Range(0, 3600)]
+    public int ShutdownDrainSeconds { get; set; } = 30;
+
     [Range(100, 60000)]
     public int PollIntervalMs { get; set; } = 3000;
 
     [Range(500, 60000)]
     public int StatusIntervalMs { get; set; } = 2000;
 
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+    {
+        // Room for one failed renewal; otherwise a healthy job can lose its lease and run twice.
+        if (LeaseRenewIntervalSeconds * 2 > LeaseSeconds)
+        {
+            yield return new ValidationResult(
+                $"Host:LeaseRenewIntervalSeconds ({LeaseRenewIntervalSeconds}) must be at most half of Host:LeaseSeconds ({LeaseSeconds}).",
+                [nameof(LeaseRenewIntervalSeconds), nameof(LeaseSeconds)]);
+        }
+    }
+
     public TimeSpan JobTimeout => TimeSpan.FromSeconds(JobTimeoutSeconds);
     public TimeSpan Lease => TimeSpan.FromSeconds(LeaseSeconds);
     public TimeSpan LeaseRenewInterval => TimeSpan.FromSeconds(LeaseRenewIntervalSeconds);
     public TimeSpan ReclaimInterval => TimeSpan.FromSeconds(ReclaimIntervalSeconds);
+    public TimeSpan ShutdownDrain => TimeSpan.FromSeconds(ShutdownDrainSeconds);
     public TimeSpan PollInterval => TimeSpan.FromMilliseconds(PollIntervalMs);
     public TimeSpan StatusInterval => TimeSpan.FromMilliseconds(StatusIntervalMs);
 }

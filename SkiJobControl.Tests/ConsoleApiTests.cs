@@ -28,7 +28,8 @@ public class ConsoleApiFactory : WebApplicationFactory<Program>
             ["Security:ApiKey"] = ApiKey,
             ["Repository:Provider"] = "File",
             ["Repository:JobsFilePath"] = JobsFile,
-            ["Console:StaleNodeTimeoutSeconds"] = "3600"
+            ["Console:StaleNodeTimeoutSeconds"] = "3600",
+            ["Console:CommandTimeoutSeconds"] = "1"
         };
         foreach (var (key, value) in ExtraSettings) settings[key] = value;
         builder.UseConfiguration(new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
@@ -168,13 +169,17 @@ public class ConsoleApiTests : IClassFixture<ConsoleApiFactory>
         var nodes = await Client().GetFromJsonAsync<JsonElement>("/api/control/nodes", Json);
         Assert.Contains(nodes.EnumerateArray(), n => n.GetProperty("nodeId").GetString() == "it-node");
 
-        var scale = await Client().PostAsJsonAsync("/api/control/nodes/it-node/scale", new { poolSize = 4 });
-        Assert.Equal(HttpStatusCode.OK, scale.StatusCode);
+        var scale = Client().PostAsJsonAsync("/api/control/nodes/it-node/scale", new { poolSize = 4 });
 
         Assert.True(await call.ResponseStream.MoveNext(new CancellationTokenSource(5000).Token));
         var command = call.ResponseStream.Current;
         Assert.Equal(ControlCommand.PayloadOneofCase.ScalePool, command.PayloadCase);
         Assert.Equal(4, command.ScalePool.PoolSize);
+
+        var reply = new NodeStatus { NodeId = "it-node", PoolSize = 4 };
+        reply.CommandResults.Add(new CommandResult { CommandId = command.CommandId, Applied = true });
+        await call.RequestStream.WriteAsync(reply);
+        Assert.Equal(HttpStatusCode.OK, (await scale).StatusCode);
 
         await call.RequestStream.CompleteAsync();
         await WaitUntil(() => !sessions.GetActiveNodes().Contains("it-node"));

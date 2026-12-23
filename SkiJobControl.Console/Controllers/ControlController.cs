@@ -1,6 +1,8 @@
 using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
+using SkiJobControl.Console.Options;
 using SkiJobControl.Console.Services;
 using SkiJobControl.Console.Telemetry;
 using SkiJobControl.Protos;
@@ -16,13 +18,16 @@ public class ControlController : ControllerBase
     private readonly ConsoleMetrics _metrics;
     private readonly AuditLogger _audit;
     private readonly ISystemEventLog _events;
+    private readonly ConsoleOptions _options;
 
-    public ControlController(NodeSessionManager sessionManager, ConsoleMetrics metrics, AuditLogger audit, ISystemEventLog events)
+    public ControlController(NodeSessionManager sessionManager, ConsoleMetrics metrics, AuditLogger audit, ISystemEventLog events,
+        IOptions<ConsoleOptions> options)
     {
         _sessionManager = sessionManager;
         _metrics = metrics;
         _audit = audit;
         _events = events;
+        _options = options.Value;
     }
 
     /// <summary>Latest status of every connected node.</summary>
@@ -77,18 +82,38 @@ public class ControlController : ControllerBase
     {
         if (!Identifiers.IsValid(nodeId)) return NotFound();
         command.CommandId = Guid.NewGuid().ToString();
-        bool success = await _sessionManager.SendCommandAsync(nodeId, command, ct);
-        _metrics.CommandsSent.Add(1,
-            new KeyValuePair<string, object?>("type", command.PayloadCase.ToString()),
-            new KeyValuePair<string, object?>("result", success ? "sent" : "node_not_found"));
-        _audit.Record($"node.{command.PayloadCase}", nodeId, success ? "sent" : "node_not_found", command.ToString());
+        var type = command.PayloadCase.ToString();
+        var (outcome, message) = await _sessionManager.ExecuteCommandAsync(nodeId, command, _options.CommandTimeout, ct);
+
+        var tag = outcome switch
+        {
+            CommandOutcome.Applied => "applied",
+            CommandOutcome.Rejected => "rejected",
+            CommandOutcome.Unconfirmed => "unconfirmed",
+            _ => "node_not_found"
+        };
+        _metrics.CommandsSent.Add(1, new KeyValuePair<string, object?>("type", type), new KeyValuePair<string, object?>("result", tag));
+        _audit.Record($"node.{type}", nodeId, tag, message.Length == 0 ? command.ToString() : $"{command} reason={message}");
+        // Not cancelled with the request: other operators should see what happened to the node.
         await _events.WriteAsync(
-            success ? SystemEventLevel.Info : SystemEventLevel.Warn,
-            success ? $"Command {command.PayloadCase} sent to {nodeId}" : $"Command {command.PayloadCase} failed: node {nodeId} not connected",
-            ct);
-        return success
-            ? Ok(new CommandAccepted(command.CommandId, nodeId, command.PayloadCase.ToString()))
-            : Problem(statusCode: StatusCodes.Status404NotFound, title: "Node not found or session closed.");
+            outcome == CommandOutcome.Applied ? SystemEventLevel.Info : SystemEventLevel.Warn,
+            outcome switch
+            {
+                CommandOutcome.Applied => $"Command {type} applied by {nodeId}",
+                CommandOutcome.Rejected => $"Command {type} rejected by {nodeId}: {message}",
+                CommandOutcome.Unconfirmed => $"Command {type} sent to {nodeId}, but not confirmed within {_options.CommandTimeoutSeconds}s (id {command.CommandId})",
+                _ => $"Command {type} failed: node {nodeId} not connected"
+            },
+            CancellationToken.None);
+
+        var response = new CommandResponse(command.CommandId, nodeId, type, outcome.ToString());
+        return outcome switch
+        {
+            CommandOutcome.Applied => Ok(response),
+            CommandOutcome.Rejected => Problem(statusCode: StatusCodes.Status409Conflict, title: "The node rejected the command.", detail: message),
+            CommandOutcome.Unconfirmed => Accepted(response),
+            _ => Problem(statusCode: StatusCodes.Status404NotFound, title: "Node not found or session closed.")
+        };
     }
 }
 
@@ -99,4 +124,5 @@ public sealed record TerminateRequest(
 
 public sealed record ScaleRequest(int PoolSize);
 
-public sealed record CommandAccepted(string CommandId, string NodeId, string Type);
+/// <param name="Outcome"><see cref="CommandOutcome.Applied"/>, or <see cref="CommandOutcome.Unconfirmed"/> when the Host did not answer in time.</param>
+public sealed record CommandResponse(string CommandId, string NodeId, string Type, string Outcome);

@@ -4,7 +4,8 @@
     "GrpcPort": 5250,
     "CertificatePath": null,
     "CertificatePassword": null,
-    "StaleNodeTimeoutSeconds": 15
+    "StaleNodeTimeoutSeconds": 15,
+    "CommandTimeoutSeconds": 5
   },
   "Security": {
     "ApiKey": "change-me-to-a-long-random-secret",

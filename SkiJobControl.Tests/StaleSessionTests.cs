@@ -113,9 +113,13 @@ public class StaleSessionTests : IClassFixture<StaleSessionConsoleFactory>
         using var call2 = grpc.OpenSession(new Metadata { { "x-api-key", ConsoleApiFactory.ApiKey } });
         await call2.RequestStream.WriteAsync(new NodeStatus { NodeId = node, PoolSize = 1 });
         await WaitUntil(() => sessions.GetActiveNodes().Contains(node));
-        Assert.Equal(HttpStatusCode.OK, (await Client().PostAsync($"/api/control/nodes/{node}/pause", null)).StatusCode);
+        var pause = Client().PostAsync($"/api/control/nodes/{node}/pause", null);
         Assert.True(await call2.ResponseStream.MoveNext(new CancellationTokenSource(5000).Token));
         Assert.Equal(ControlCommand.PayloadOneofCase.PauseNode, call2.ResponseStream.Current.PayloadCase);
+        var reply = new NodeStatus { NodeId = node, PoolSize = 1 };
+        reply.CommandResults.Add(new CommandResult { CommandId = call2.ResponseStream.Current.CommandId, Applied = true });
+        await call2.RequestStream.WriteAsync(reply);
+        Assert.Equal(HttpStatusCode.OK, (await pause.WaitAsync(TimeSpan.FromSeconds(10))).StatusCode);
 
         await call2.RequestStream.CompleteAsync();
         await WaitUntil(() => !sessions.GetActiveNodes().Contains(node));

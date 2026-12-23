@@ -26,10 +26,12 @@ services:
       Host__ApiKey: ${SKIJOB_API_KEY:?Set SKIJOB_API_KEY (at least 16 characters), e.g. in a .env file}
       Host__MinPoolSize: "2"
       Host__JobTimeoutSeconds: "300"
+      Host__ShutdownDrainSeconds: "30"
       Repository__Provider: File
       Repository__JobsFilePath: /data/jobs.json
     volumes:
       - jobs-data:/data
+    stop_grace_period: 50s   # ShutdownDrainSeconds + 15s, plus a margin
     deploy:
       replicas: 1   # scale with: docker compose up --scale host=3
 

@@ -26,6 +26,7 @@ dotnet test SkiJobControl.Tests
 | `Console` | `HttpPort` / `GrpcPort` | 5249 / 5250 | UI+REST+SignalR / gRPC |
 | `Console` | `CertificatePath`, `CertificatePassword` | — | 設定後啟用 TLS |
 | `Console` | `StaleNodeTimeoutSeconds` | 15 | 多久未回報視為斷線 |
+| `Console` | `CommandTimeoutSeconds` | 5 | 遠端指令等待 Host 回報結果的秒數，逾時回 202（未確認） |
 | `Security` | `ApiKey` | — | 非 Development 環境必填且 ≥ 16 字元，否則啟動失敗 |
 | `Security` | `AllowAnonymous` | false | 僅在前端代理已驗證時設 true，允許非 Development 無 Key 啟動 |
 | `Security` | `RateLimitPerMinute` | 300 | `/api/*` 每個來源 IP 每分鐘上限（0 = 停用），超過回 429 |
@@ -35,7 +36,8 @@ dotnet test SkiJobControl.Tests
 | `Host` | `MinPoolSize` | 2 | 可由 Console `scale` 動態調整 |
 | `Host` | `NodeId` | 機器名+亂數 | 建議固定；限英數與 `_ . : -`，≤128 字元 |
 | `Host` | `JobTimeoutSeconds` | 300 | 超時殺 Worker 並重排 |
-| `Host` | `LeaseSeconds` / `LeaseRenewIntervalSeconds` / `ReclaimIntervalSeconds` | 60 / 20 / 30 | 租約機制 |
+| `Host` | `LeaseSeconds` / `LeaseRenewIntervalSeconds` / `ReclaimIntervalSeconds` | 60 / 20 / 30 | 租約機制；續租間隔不得超過租約的一半，否則啟動失敗 |
+| `Host` | `ShutdownDrainSeconds` | 30 | 停機時等待執行中任務完成的秒數；逾時的任務會歸還佇列且不扣重試。Docker `stop_grace_period`、systemd `TimeoutStopSec`、Kubernetes `terminationGracePeriodSeconds` 至少要比此值多 15 秒，否則會被強制關閉 |
 | `Host` | `PollIntervalMs` / `StatusIntervalMs` | 3000 / 2000 | |
 | `Repository` | `Provider` | File | `File` 或 `Oracle` |
 | `Repository` | `JobsFilePath` | jobs_mock.json | File provider；相對路徑以各程式的執行檔目錄為基準，資料夾不存在會自動建立。**Console 與 Host 必須指向同一個檔案**，否則 UI 新增的任務不會被 Host 取走 |
@@ -114,7 +116,7 @@ docker compose up --scale host=3
 ### 4.2 新增遠端指令
 1. `job_control.proto` 的 `ControlCommand.payload` 新增訊息；建置產生程式碼。
 2. `ControlController` 新增端點呼叫 `SendAsync`。
-3. `ConsoleSessionClient.HandleCommand` 新增 case；若牽涉行程池，於 `IWorkerPool` / `WorkerProcessManager` 擴充。
+3. `ConsoleSessionClient.HandleCommand` 新增 case，無法執行時回傳 `Rejected(command, 原因)`；若牽涉行程池，於 `IWorkerPool` / `WorkerProcessManager` 擴充。
 4. Web UI：在 `wwwroot/js/app.js` 的 `actions` 加入處理函式，並在 `renderNodes()` 產生帶 `data-action` 的按鈕（CSP 禁止 inline `onclick`）。
 5. `ControlController.SendAsync` 已統一處理稽核、指標與系統事件 Log，不需另外寫入。
 
@@ -138,13 +140,16 @@ await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
 | 測試 | 範圍 |
 |---|---|
 | `FileJobRepositoryTests` | 租約、回收、重試退避、優先序、排程時間、並發去重 |
-| `FileJobOwnershipTests` / `OracleJobOwnershipTests` | 失去租約的執行不得改動任務；API 允許的最大值都能寫入；過長的錯誤訊息會截斷；Oracle 版需設定 `SKIJOB_TEST_ORACLE`（空的**測試** schema 連線字串，會清空 `jobs` 表），未設定則略過 |
+| `FileJobRepositoryContractTests` / `OracleJobRepositoryContractTests` | 兩種 Repository 共用的規則：優先序、併發取出、回收與續租、重新入列、查詢與統計；失去租約的執行不得改動任務；API 允許的最大值都能寫入；過長的錯誤訊息會截斷；Oracle 版需設定 `SKIJOB_TEST_ORACLE`（空的**測試** schema 連線字串，會清空 `jobs` 表），未設定則略過 |
+| `FileHostCrashTests` / `OracleHostCrashTests` | 強制關閉執行任務中的真實 Host 行程（僅 Host，或連同 Worker），驗證另一個 Host 接手完成，且只扣一次重試 |
 | `WorkerProtocolTests` | 編解碼、非協定行忽略 |
 | `WorkerLoopTests` | 以記憶體 stdin/stdout 驗證完整任務流程、取消、busy 拒絕、未知任務類型失敗、租約遺失時不影響新擁有者 |
 | `WorkerProcessManagerTests` | 以真實子行程驗證啟動失敗退避、未就緒不派工、啟動逾時、縮減與關閉 |
+| `HostShutdownTests` | 以真實 `HostService` 與 Worker 行程驗證停機：等待任務完成、逾時歸還；Host 設定檢查 |
 | `JobDispatcherTests` / `JobMaintenanceTests` | Moq `IWorkerPool` + `IJobRepository`，含 Pause/Drain、租約遺失取消、回收間隔 |
 | `NodeSessionManagerTests` | 會話取代、序列化寫入、過期清理 |
 | `ConsoleApiTests` | `WebApplicationFactory`：API Key 401/204、`/health`、Jobs API、`/api/jobs/mock`（批次入列、400 驗證、401）、gRPC OpenSession + REST 指令端到端、gRPC 未授權 |
+| `CommandResultTests` | 遠端指令的 200 / 409 / 202 回應、遲到的回報、實際 Host 用戶端的回報 |
 | `SystemEventLogTests` | 節點連線/斷線事件、Worker 狀態變化只寫一次、模擬任務與指令事件 |
 | `StaleNodeEventLogTests` / `WorkerStateTrackerTests` | 逾時節點寫入警告並清除 Worker 狀態；狀態去重與依節點清除 |
 | `SecurityTests` / `RateLimitTests` | 安全標頭與 CSP、query token 僅限 `/hubs`、輸入驗證 400、Retry 409/204、非法 NodeId、啟動安全檢查、429 限流 |
@@ -154,7 +159,16 @@ await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
 CI（`.github/workflows/ci.yml`）在每次 push 到 `master` / `main` 與每個 PR 執行：
 * Windows 與 Ubuntu 各跑一次 Release `-warnaserror` 建置與測試，上傳測試結果（`test-results-<os>`）。
 * Ubuntu 上執行 `dotnet list package --vulnerable --include-transitive`，有弱點即失敗。
+* `Oracle tests`：以 `gvenzl/oracle-free` 容器執行 `docs/sql/jobs_oracle.sql`，再執行所有 `Oracle*` 測試；其他工作未設定 `SKIJOB_TEST_ORACLE`，會略過這些測試。
 * 建置與測試通過後，建置 Console / Host 的 Docker image。
+
+本機執行 Oracle 測試（Linux / macOS / Git Bash）：
+```bash
+docker run -d --name skijob-oracle -p 127.0.0.1:1521:1521 -e ORACLE_PASSWORD=test1234 -e APP_USER=skijob -e APP_USER_PASSWORD=test1234 gvenzl/oracle-free:23-slim-faststart
+docker exec skijob-oracle healthcheck.sh   # 重複執行到成功為止
+docker exec -i skijob-oracle sqlplus -s skijob/test1234@//localhost/FREEPDB1 < docs/sql/jobs_oracle.sql
+SKIJOB_TEST_ORACLE="User Id=skijob;Password=test1234;Data Source=//localhost:1521/FREEPDB1" dotnet test SkiJobControl.Tests
+```
 
 Dependabot 每週更新 NuGet / Actions / Docker。
 

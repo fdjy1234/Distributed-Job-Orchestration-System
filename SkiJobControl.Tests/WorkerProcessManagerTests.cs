@@ -131,6 +131,24 @@ public sealed class WorkerProcessManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task Shutdown_KillsAWorkerThatIgnoresTerminate_AndReportsItsJob()
+    {
+        var pool = new WorkerProcessManager(SilentWorker(), 1, _log); // real clock: this waits for the terminate grace
+        _manager = pool;
+        var lost = new ConcurrentQueue<WorkerLostJob>();
+        pool.WorkerLostJob += lost.Enqueue;
+        pool.Initialize();
+        var pid = pool.GetPoolSnapshot().Single().ProcessId;
+        Assert.True(pool.AssignJob(pid, "J", "E"));
+
+        await pool.ShutdownAsync(TimeSpan.Zero);
+
+        Assert.Equal(new WorkerLostJob(pid, "J", "E", WorkerLossReason.HostStopping), Assert.Single(lost));
+        Assert.Empty(pool.GetPoolSnapshot());
+        Assert.Equal(1, _log.Count("Started worker"));
+    }
+
+    [Fact]
     public async Task Dispose_CancelsThePendingRestart()
     {
         var pool = Start(CrashingWorker());

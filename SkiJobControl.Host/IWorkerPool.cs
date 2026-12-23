@@ -4,7 +4,8 @@ public enum WorkerLossReason
 {
     ProcessExited,
     JobTimeout,
-    OperatorTerminated
+    OperatorTerminated,
+    HostStopping
 }
 
 public sealed record WorkerSnapshot(

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Threading.Channels;
 using Grpc.Core;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -21,6 +22,10 @@ public sealed class ConsoleSessionClient
     private readonly HostMetrics _metrics;
     private readonly ILogger<ConsoleSessionClient> _logger;
 
+    // Results of handled commands, picked up by the status loop: a gRPC stream allows one writer at a time.
+    private readonly Channel<CommandResult> _commandResults = Channel.CreateUnbounded<CommandResult>();
+
+    private double _lastCpuUsage;
     private TimeSpan _lastCpuTime;
     private DateTime _lastCpuSampleUtc = DateTime.UtcNow;
 
@@ -115,11 +120,18 @@ public sealed class ConsoleSessionClient
 
     private async Task SendStatusLoopAsync(IClientStreamWriter<NodeStatus> stream, CancellationToken ct)
     {
+        Task<bool>? newResult = null;
         while (!ct.IsCancellationRequested)
         {
-            await stream.WriteAsync(BuildStatus(), ct);
+            var status = BuildStatus();
+            while (_commandResults.Reader.TryRead(out var result)) status.CommandResults.Add(result);
+            await stream.WriteAsync(status, ct);
             Stamp(ref _lastStatusSentTicks);
-            await Task.Delay(_options.StatusInterval, ct);
+
+            // An operator is waiting for command results, so they do not wait for the interval.
+            if (newResult is null || newResult.IsCompleted) newResult = _commandResults.Reader.WaitToReadAsync(ct).AsTask();
+            await Task.WhenAny(Task.Delay(_options.StatusInterval, ct), newResult);
+            ct.ThrowIfCancellationRequested();
         }
     }
 
@@ -157,15 +169,35 @@ public sealed class ConsoleSessionClient
     {
         await foreach (var command in stream.ReadAllAsync(ct))
         {
-            HandleCommand(command);
+            CommandResult result;
+            try
+            {
+                result = HandleCommand(command);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Command {CommandId} ({Type}) failed", command.CommandId, command.PayloadCase);
+                result = Rejected(command, $"Command failed: {ex.Message}");
+            }
+            _commandResults.Writer.TryWrite(result);
         }
     }
 
-    public void HandleCommand(ControlCommand command)
+    private static CommandResult Rejected(ControlCommand command, string reason) =>
+        new() { CommandId = command.CommandId, Applied = false, Message = reason };
+
+    /// <summary>Carries out the command and returns the result to report to the Console.</summary>
+    public CommandResult HandleCommand(ControlCommand command)
     {
         Stamp(ref _lastCommandTicks);
         _logger.LogInformation("Received command {CommandId} ({Type})", command.CommandId, command.PayloadCase);
         _metrics.CommandsReceived.Add(1, new KeyValuePair<string, object?>("type", command.PayloadCase.ToString()));
+
+        if (_state.Stopping && command.PayloadCase != ControlCommand.PayloadOneofCase.TerminateWorker)
+        {
+            _logger.LogWarning("Command {Type} ignored: the Host is stopping.", command.PayloadCase);
+            return Rejected(command, "The Host is stopping.");
+        }
 
         switch (command.PayloadCase)
         {
@@ -175,6 +207,9 @@ public sealed class ConsoleSessionClient
                 if (!_pool.KillWorker(req.ProcessId, req.JobId, WorkerLossReason.OperatorTerminated))
                 {
                     _logger.LogWarning("Terminate ignored: worker {Pid} not found or not running job '{JobId}'.", req.ProcessId, req.JobId);
+                    return Rejected(command, string.IsNullOrEmpty(req.JobId)
+                        ? $"Worker {req.ProcessId} not found."
+                        : $"Worker {req.ProcessId} not found or no longer running job {req.JobId}.");
                 }
                 break;
 
@@ -198,21 +233,26 @@ public sealed class ConsoleSessionClient
                 if (size is < 1 or > 256)
                 {
                     _logger.LogWarning("ScalePool ignored: {Size} is out of range.", size);
-                    break;
+                    return Rejected(command, $"Pool size {size} is out of range (1-256).");
                 }
                 _pool.Scale(size);
                 break;
 
             default:
                 _logger.LogWarning("Unknown command type {Type}", command.PayloadCase);
-                break;
+                return Rejected(command, $"This Host ({_identity.Version}) does not support the command.");
         }
+        return new CommandResult { CommandId = command.CommandId, Applied = true };
     }
+
+    private static readonly TimeSpan MinCpuSamplePeriod = TimeSpan.FromMilliseconds(250);
 
     private double GetCpuUsage(IReadOnlyList<WorkerSnapshot> pool)
     {
         // CPU usage of this host process + its workers since the last sample, normalized to all cores
         var now = DateTime.UtcNow;
+        // A status sent early for a command result would measure a meaninglessly short period.
+        if (now - _lastCpuSampleUtc < MinCpuSamplePeriod && _lastCpuTime != TimeSpan.Zero) return _lastCpuUsage;
         var total = TimeSpan.Zero;
         try { using var self = Process.GetCurrentProcess(); total += self.TotalProcessorTime; } catch { }
         foreach (var w in pool)
@@ -225,7 +265,7 @@ public sealed class ConsoleSessionClient
         _lastCpuTime = total;
         _lastCpuSampleUtc = now;
         if (elapsed <= 0 || used < 0) return 0;
-        return Math.Clamp(used / (elapsed * Environment.ProcessorCount) * 100, 0, 100);
+        return _lastCpuUsage = Math.Clamp(used / (elapsed * Environment.ProcessorCount) * 100, 0, 100);
     }
 
     private static double GetRamUsageMb(IReadOnlyList<WorkerSnapshot> pool)

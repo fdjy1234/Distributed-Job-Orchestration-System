@@ -118,6 +118,17 @@ public class OracleJobRepository : IJobRepository
             new { failed = (int)JobStatus.Failed, error = JobRetryPolicy.TruncateError(error), jobId, executionId }, cancellationToken: ct)) == 1;
     }
 
+    public async Task<bool> ReleaseJobAsync(string jobId, string executionId, CancellationToken ct = default)
+    {
+        using var connection = await OpenAsync(ct);
+        const string sql = $@"
+            UPDATE jobs SET status = :pending, worker_id = NULL, execution_id = NULL, lease_expire = NULL,
+                            update_time = SYS_EXTRACT_UTC(SYSTIMESTAMP)
+            WHERE {OwnedByExecution}";
+        return await connection.ExecuteAsync(new CommandDefinition(sql,
+            new { pending = (int)JobStatus.Pending, jobId, executionId }, cancellationToken: ct)) == 1;
+    }
+
     public async Task<JobStatus?> FailJobAsync(string jobId, string executionId, string? error, CancellationToken ct = default)
     {
         using var connection = await OpenAsync(ct);

@@ -20,6 +20,14 @@ message NodeStatus {
   int32 pool_size = 8;              // Configured min pool size
   string host_name = 9;
   string version = 10;
+  repeated CommandResult command_results = 11; // Commands handled since the previous status; sent without delay
+}
+
+// What a Host did with a ControlCommand. Hosts that predate this message never send it.
+message CommandResult {
+  string command_id = 1;
+  bool applied = 2;                 // false: the Host refused or could not carry out the command
+  string message = 3;               // Reason when not applied
 }
 
 message WorkerInfo {

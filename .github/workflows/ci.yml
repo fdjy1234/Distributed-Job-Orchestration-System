@@ -59,9 +59,60 @@ jobs:
             echo "::error::Vulnerable NuGet packages detected"; exit 1
           fi
 
+  oracle:
+    name: Oracle tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      oracle:
+        image: gvenzl/oracle-free:23-slim-faststart
+        env:
+          # Throwaway database, reachable only from this job.
+          ORACLE_PASSWORD: ci-only-password
+          APP_USER: skijob
+          APP_USER_PASSWORD: ci-only-password
+        ports:
+          - 1521:1521
+        options: >-
+          --health-cmd healthcheck.sh
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Create schema
+        run: |
+          (echo "WHENEVER SQLERROR EXIT FAILURE"; cat docs/sql/jobs_oracle.sql) |
+            docker exec -i "${{ job.services.oracle.id }}" sqlplus -s -L skijob/ci-only-password@//localhost/FREEPDB1
+
+      - name: Build
+        run: dotnet build SkiJobControl.slnx -c Release
+
+      - name: Test
+        env:
+          SKIJOB_TEST_ORACLE: User Id=skijob;Password=ci-only-password;Data Source=//localhost:1521/FREEPDB1
+        # Fails if the filter matches nothing, so a rename cannot silently turn this job off.
+        run: >-
+          dotnet test SkiJobControl.Tests --no-build -c Release
+          --filter "FullyQualifiedName~SkiJobControl.Tests.Oracle"
+          --logger trx --results-directory TestResults
+          -- RunConfiguration.TreatNoTestsAsError=true
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-oracle
+          path: TestResults
+
   docker:
     runs-on: ubuntu-latest
-    needs: build-test
+    needs: [build-test, oracle]
     steps:
       - uses: actions/checkout@v7
       - name: Build images
