@@ -113,7 +113,7 @@ HealthCheck | SessionAlive=True | SessionUptimeSec=70 | LastStatusSentSecAgo=1.9
 
 ### 2.3 SkiJobControl.Worker（工作行程）
 * `WorkerLoop`：讀 stdin 指令，一次執行一個任務（背景 Task，支援 `CancelJob`），以 `@ski:` JSON 行回報。
-* `IJobHandler` / `JobHandlerRegistry`：依 `Job.JobType` 路由（不分大小寫），可設 fallback。內建 `NoopHandler`（`noop`）與 `SimulatedWorkHandler`（payload `{durationMs, steps, fail}`，註冊為 `sync`、`report`、`cleanup`、`email`、`backup`，並作為未知類型的 fallback，例如模擬任務的 `simulation`）。
+* `IJobHandler` / `JobHandlerRegistry`：依 `Job.JobType` 路由（不分大小寫）。內建 `NoopHandler`（`noop`）與 `SimulatedWorkHandler`（payload `{durationMs, steps, fail}`，註冊為 `simulation`、`sync`、`report`、`cleanup`、`email`、`backup`）。未註冊的類型沒有 fallback，會以 `No handler registered for job type` 失敗，並依 `JobRetryPolicy` 重試到上限後變成 Failed。
 * 完成/失敗由 Worker 直接寫回 Repository（`CompleteJobAsync` / `FailJobAsync`），並附上 `ExecutionId`；若已失去擁有權，結果會被丟棄並回報 `JobFailed`（`Lease lost; result discarded`）。
 
 ### 2.4 SkiJobControl.Core（共用）

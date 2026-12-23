@@ -5,7 +5,7 @@ namespace SkiJobControl.Worker.Handlers;
 /// <summary>
 /// Placeholder handler that simulates work. Payload options:
 /// <c>{"durationMs": 5000, "steps": 5, "fail": false}</c>.
-/// Replace or supplement with real handlers registered in <c>Program.cs</c>.
+/// Replace or supplement with real handlers registered in <see cref="DefaultJobHandlers"/>.
 /// </summary>
 public sealed class SimulatedWorkHandler : IJobHandler
 {

@@ -13,7 +13,6 @@ public interface IJobHandler
 public sealed class JobHandlerRegistry
 {
     private readonly Dictionary<string, IJobHandler> _handlers = new(StringComparer.OrdinalIgnoreCase);
-    private IJobHandler? _fallback;
 
     public JobHandlerRegistry Register(string jobType, IJobHandler handler)
     {
@@ -21,15 +20,7 @@ public sealed class JobHandlerRegistry
         return this;
     }
 
-    public JobHandlerRegistry WithFallback(IJobHandler handler)
-    {
-        _fallback = handler;
-        return this;
-    }
-
-    public IJobHandler? Resolve(string? jobType)
-    {
-        if (!string.IsNullOrEmpty(jobType) && _handlers.TryGetValue(jobType, out var h)) return h;
-        return _fallback;
-    }
+    /// <summary>Returns null when no handler is registered for the type.</summary>
+    public IJobHandler? Resolve(string? jobType) =>
+        !string.IsNullOrEmpty(jobType) && _handlers.TryGetValue(jobType, out var h) ? h : null;
 }

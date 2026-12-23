@@ -106,7 +106,7 @@ docker compose up --scale host=3
 
 ### 4.1 新增任務類型
 1. 在 `SkiJobControl.Worker/Handlers/` 實作 `IJobHandler.ExecuteAsync(JobContext, CancellationToken)`；透過 `context.Progress.Report(0..100)` 回報進度，尊重 `CancellationToken`。
-2. 在 `SkiJobControl.Worker/Program.cs` 以 `registry.Register("my-type", new MyHandler())` 註冊。
+2. 在 `SkiJobControl.Worker/Handlers/DefaultJobHandlers.cs` 以 `.Register("my-type", new MyHandler())` 註冊；未註冊的類型會執行失敗。
 3. 以 `POST /api/jobs { "jobId": "...", "jobType": "my-type", "payload": "..." }` 入列。
 
 ### 4.2 新增遠端指令
@@ -138,7 +138,7 @@ await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
 | `FileJobRepositoryTests` | 租約、回收、重試退避、優先序、排程時間、並發去重 |
 | `FileJobOwnershipTests` / `OracleJobOwnershipTests` | 失去租約的執行不得改動任務；Oracle 版需設定 `SKIJOB_TEST_ORACLE`（空的**測試** schema 連線字串，會清空 `jobs` 表），未設定則略過 |
 | `WorkerProtocolTests` | 編解碼、非協定行忽略 |
-| `WorkerLoopTests` | 以記憶體 stdin/stdout 驗證完整任務流程、取消、busy 拒絕、租約遺失時不影響新擁有者 |
+| `WorkerLoopTests` | 以記憶體 stdin/stdout 驗證完整任務流程、取消、busy 拒絕、未知任務類型失敗、租約遺失時不影響新擁有者 |
 | `JobDispatcherTests` / `JobMaintenanceTests` | Moq `IWorkerPool` + `IJobRepository`，含 Pause/Drain、租約遺失取消、回收間隔 |
 | `NodeSessionManagerTests` | 會話取代、序列化寫入、過期清理 |
 | `ConsoleApiTests` | `WebApplicationFactory`：API Key 401/204、`/health`、Jobs API、`/api/jobs/mock`（批次入列、400 驗證、401）、gRPC OpenSession + REST 指令端到端、gRPC 未授權 |

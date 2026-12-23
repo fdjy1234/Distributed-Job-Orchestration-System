@@ -1,6 +1,7 @@
 using System.Text;
 using System.Threading.Channels;
 using Microsoft.Extensions.Time.Testing;
+using SkiJobControl.Console.Controllers;
 using SkiJobControl.Core.Models;
 using SkiJobControl.Core.Protocol;
 using SkiJobControl.Core.Repositories;
@@ -67,20 +68,35 @@ public class WorkerLoopTests : IDisposable
         Assert.Equal(JobStatus.Failed, (await _repo.GetJobByIdAsync("J1"))!.Status);
     }
 
-    [Fact]
-    public async Task UnknownJobType_WithoutFallback_FailsJob()
+    [Theory]
+    [InlineData("synk")] // typo of "sync"
+    [InlineData("")]
+    public async Task UnknownJobType_FailsJob_WithTheHandlersTheWorkerShips(string jobType)
     {
-        await _repo.EnqueueJobAsync(new Job { JobId = "J1", JobType = "mystery" });
+        await _repo.EnqueueJobAsync(new Job { JobId = "J1", JobType = jobType, Payload = "{\"durationMs\":0}", MaxRetries = 0 });
         var executionId = await ClaimAsync();
-        var (_, run, _) = Start(new JobHandlerRegistry());
+        var (_, run, _) = Start(DefaultJobHandlers.Create());
 
         _stdin.Write(WorkerProtocol.Encode(WorkerCommand.StartJob("J1", executionId)));
         await WaitUntil(() => Messages().Any(m => m.Type is WorkerProtocol.MsgJobFinished or WorkerProtocol.MsgJobFailed));
         _stdin.Write(WorkerProtocol.Encode(WorkerCommand.Terminate));
         await run;
 
-        var failed = Messages().Single(m => m.Type == WorkerProtocol.MsgJobFailed);
-        Assert.Contains("No handler", failed.Error);
+        var job = (await _repo.GetJobByIdAsync("J1"))!;
+        Assert.Equal(JobStatus.Failed, job.Status);
+        Assert.Equal($"No handler registered for job type '{jobType}'", job.LastError);
+    }
+
+    [Fact]
+    public void DefaultHandlers_CoverMockAndSampleJobs()
+    {
+        var handlers = DefaultJobHandlers.Create();
+
+        // The mock endpoint's default type, then the types seeded by FileJobRepository.
+        foreach (var jobType in new[] { new MockJobsRequest().JobType, "sync", "report", "cleanup", "email", "backup" })
+        {
+            Assert.IsType<SimulatedWorkHandler>(handlers.Resolve(jobType));
+        }
     }
 
     [Fact]
