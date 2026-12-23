@@ -115,7 +115,7 @@ public class OracleJobRepository : IJobRepository
                             update_time = SYS_EXTRACT_UTC(SYSTIMESTAMP)
             WHERE {OwnedByExecution}";
         return await connection.ExecuteAsync(new CommandDefinition(sql,
-            new { failed = (int)JobStatus.Failed, error, jobId, executionId }, cancellationToken: ct)) == 1;
+            new { failed = (int)JobStatus.Failed, error = JobRetryPolicy.TruncateError(error), jobId, executionId }, cancellationToken: ct)) == 1;
     }
 
     public async Task<JobStatus?> FailJobAsync(string jobId, string executionId, string? error, CancellationToken ct = default)
@@ -200,7 +200,7 @@ public class OracleJobRepository : IJobRepository
         {
             await connection.ExecuteAsync(new CommandDefinition(sql, new
             {
-                job.JobId, job.JobType, job.Payload, Status = (int)JobStatus.Pending, job.Priority, job.ScheduledAtUtc, job.MaxRetries
+                job.JobId, job.JobType, Payload = new ClobParameter(job.Payload), Status = (int)JobStatus.Pending, job.Priority, job.ScheduledAtUtc, job.MaxRetries
             }, cancellationToken: ct));
         }
         catch (OracleException ex) when (ex.Number == 1) // ORA-00001 unique constraint
@@ -240,6 +240,13 @@ public class OracleJobRepository : IJobRepository
         SET status = :Status, worker_id = :WorkerId, execution_id = :ExecutionId, lease_expire = :LeaseExpireUtc, retry_count = :RetryCount,
             scheduled_at = :ScheduledAtUtc, last_error = :LastError, update_time = :UpdateTimeUtc
         WHERE job_id = :JobId";
+
+    /// <summary>Dapper binds strings as VARCHAR2, which the driver limits to 32767 characters; the API accepts larger payloads.</summary>
+    private sealed class ClobParameter(string value) : SqlMapper.ICustomQueryParameter
+    {
+        public void AddParameter(IDbCommand command, string name) =>
+            command.Parameters.Add(new OracleParameter(name, OracleDbType.Clob) { Value = value });
+    }
 
     private static object ToUpdateParams(Job job) => new
     {

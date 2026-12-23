@@ -1,0 +1,175 @@
+using System.Collections.Concurrent;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
+using SkiJobControl.Core.Repositories;
+using SkiJobControl.Host;
+
+namespace SkiJobControl.Tests;
+
+/// <summary>Runs real child processes; only the clock is fake.</summary>
+public sealed class WorkerProcessManagerTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("worker_pool_").FullName;
+    private readonly FakeTimeProvider _time = new();
+    private readonly ListLogger _log = new();
+    private WorkerProcessManager? _manager;
+
+    private WorkerProcessManager Start(WorkerLaunchOptions launch, int poolSize = 1)
+    {
+        _manager = new WorkerProcessManager(launch, poolSize, _log, _time);
+        _manager.Initialize();
+        return _manager;
+    }
+
+    private WorkerLaunchOptions Worker(string provider) => new("dotnet", $"\"{Path.Combine(AppContext.BaseDirectory, "SkiJobControl.Worker.dll")}\"",
+        new Dictionary<string, string>
+        {
+            [JobRepositoryOptions.ProviderEnvVar] = provider,
+            [JobRepositoryOptions.ConnectionStringEnvVar] = "",
+            [FileJobRepository.JobsFileEnvVar] = Path.Combine(_dir, "jobs.json")
+        });
+
+    private WorkerLaunchOptions HealthyWorker() => Worker("File");
+
+    /// <summary>Exits before it reports Ready, because the connection string is empty.</summary>
+    private WorkerLaunchOptions CrashingWorker() => Worker("Oracle");
+
+    /// <summary>Keeps running but never reports Ready.</summary>
+    private static WorkerLaunchOptions SilentWorker() =>
+        OperatingSystem.IsWindows() ? new("ping", "-n 60 127.0.0.1") : new("sleep", "60");
+
+    [Fact]
+    public async Task WorkerThatExitsBeforeReady_IsRestartedWithGrowingDelay()
+    {
+        Start(CrashingWorker());
+
+        await AssertRetriesAfter("Started worker", 1, 2, 4);
+    }
+
+    [Fact]
+    public async Task ProcessThatCannotBeStarted_IsRetriedWithGrowingDelay()
+    {
+        var notExecutable = Path.Combine(_dir, "worker.exe");
+        File.WriteAllText(notExecutable, "not a program");
+        Start(new WorkerLaunchOptions(notExecutable));
+
+        await AssertRetriesAfter("Failed to start worker", 1, 2, 4);
+    }
+
+    /// <summary>The Nth attempt happens only once the Nth delay has passed in full.</summary>
+    private async Task AssertRetriesAfter(string attempt, params int[] delays)
+    {
+        for (int i = 0; i < delays.Length; i++)
+        {
+            await WaitUntil(() => _log.Count("Worker start failed") == i + 1);
+            _time.Advance(TimeSpan.FromSeconds(delays[i]) - TimeSpan.FromMilliseconds(1));
+            await Task.Delay(200);
+            Assert.Equal(i + 1, _log.Count(attempt));
+            _time.Advance(TimeSpan.FromMilliseconds(1));
+            await WaitUntil(() => _log.Count(attempt) == i + 2);
+        }
+    }
+
+    [Fact]
+    public async Task FailuresOfSeveralWorkersAtOnce_CountAsOne()
+    {
+        Start(CrashingWorker(), poolSize: 4);
+
+        await WaitUntil(() => _log.Count("exited (") == 4);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await WaitUntil(() => _log.Count("Started worker") == 8);
+    }
+
+    [Fact]
+    public async Task CrashOutput_IsLogged()
+    {
+        Start(CrashingWorker());
+        await WaitUntil(() => _log.Count("(Parameter 'connectionString')") > 0);
+    }
+
+    [Fact]
+    public async Task ReadyWorkerThatIsKilled_IsReplacedImmediately()
+    {
+        var pool = Start(HealthyWorker());
+        int? first = null, second = null;
+        await WaitUntil(() => (first = pool.TryReserveIdleWorker()) is not null);
+
+        Assert.True(pool.KillWorker(first!.Value, null, WorkerLossReason.OperatorTerminated));
+
+        await WaitUntil(() => (second = pool.TryReserveIdleWorker()) is not null); // the clock has not moved
+        Assert.NotEqual(first, second);
+    }
+
+    [Fact]
+    public async Task WorkerThatNeverReportsReady_GetsNoJob_AndIsKilledAfterTheStartTimeout()
+    {
+        var pool = Start(SilentWorker());
+        await Task.Delay(200);
+        Assert.Null(pool.TryReserveIdleWorker());
+
+        _time.Advance(TimeSpan.FromSeconds(59));
+        pool.KillTimedOutWorkers(TimeSpan.FromMinutes(5));
+        await Task.Delay(200);
+        Assert.Single(pool.GetPoolSnapshot());
+
+        _time.Advance(TimeSpan.FromSeconds(2));
+        pool.KillTimedOutWorkers(TimeSpan.FromMinutes(5));
+        await WaitUntil(() => _log.Count("Worker start failed") == 1);
+        Assert.Empty(pool.GetPoolSnapshot());
+    }
+
+    [Fact]
+    public async Task ScaleDown_WhileWorkersAreStarting_RemovesTheSurplus()
+    {
+        var pool = Start(HealthyWorker(), poolSize: 3);
+        pool.Scale(1);
+
+        await WaitUntil(() => _log.Count("exited (") == 2);
+        await WaitUntil(() => pool.TryReserveIdleWorker() is not null);
+        Assert.Single(pool.GetPoolSnapshot());
+        Assert.Equal(3, _log.Count("Started worker"));
+    }
+
+    [Fact]
+    public async Task Dispose_CancelsThePendingRestart()
+    {
+        var pool = Start(CrashingWorker());
+        await WaitUntil(() => _log.Count("Worker start failed") == 1);
+
+        pool.Dispose();
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await Task.Delay(200);
+
+        Assert.Equal(1, _log.Count("Started worker"));
+    }
+
+    private static async Task WaitUntil(Func<bool> condition, int timeoutMs = 10000)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline) throw new TimeoutException("Condition not met");
+            await Task.Delay(20);
+        }
+    }
+
+    public void Dispose()
+    {
+        _manager?.Dispose();
+        foreach (var w in _manager?.GetPoolSnapshot() ?? []) _manager!.KillWorker(w.ProcessId, null, WorkerLossReason.OperatorTerminated);
+        try { Directory.Delete(_dir, recursive: true); }
+        catch (IOException) { /* a worker may still be closing the file on Windows */ }
+    }
+
+    private sealed class ListLogger : ILogger<WorkerProcessManager>
+    {
+        private readonly ConcurrentQueue<string> _messages = new();
+
+        public int Count(string text) => _messages.Count(m => m.Contains(text, StringComparison.Ordinal));
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            _messages.Enqueue(formatter(state, exception));
+    }
+}

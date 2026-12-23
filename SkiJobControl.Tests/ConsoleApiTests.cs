@@ -37,7 +37,8 @@ public class ConsoleApiFactory : WebApplicationFactory<Program>
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);
-        if (File.Exists(JobsFile)) File.Delete(JobsFile);
+        File.Delete(JobsFile);
+        File.Delete(JobsFile + ".lock");
     }
 }
 
@@ -90,6 +91,19 @@ public class ConsoleApiTests : IClassFixture<ConsoleApiFactory>
 
         var stats = await client.GetFromJsonAsync<JsonElement>("/api/jobs/stats", Json);
         Assert.True(stats.GetProperty("pending").GetInt32() >= 1);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public async Task Jobs_Enqueue_RejectsBlankJobType(string? jobType)
+    {
+        var response = await Client().PostAsJsonAsync("/api/jobs", new { jobType });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>(Json);
+        Assert.True(problem.GetProperty("errors").TryGetProperty("JobType", out _));
     }
 
     [Fact]

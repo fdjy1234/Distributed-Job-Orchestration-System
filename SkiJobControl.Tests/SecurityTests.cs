@@ -46,11 +46,11 @@ public class SecurityTests : IClassFixture<ConsoleApiFactory>
     }
 
     [Theory]
-    [InlineData("{\"jobId\":\"bad id!\"}")]
+    [InlineData("{\"jobType\":\"noop\",\"jobId\":\"bad id!\"}")]
     [InlineData("{\"jobType\":\"<script>\"}")]
-    [InlineData("{\"payload\":\"not json\"}")]
-    [InlineData("{\"priority\":5000}")]
-    [InlineData("{\"maxRetries\":99}")]
+    [InlineData("{\"jobType\":\"noop\",\"payload\":\"not json\"}")]
+    [InlineData("{\"jobType\":\"noop\",\"priority\":5000}")]
+    [InlineData("{\"jobType\":\"noop\",\"maxRetries\":99}")]
     public async Task Enqueue_InvalidInput_Returns400ProblemDetails(string body)
     {
         var response = await Client().PostAsync("/api/jobs", new StringContent(body, System.Text.Encoding.UTF8, "application/json"));
@@ -64,7 +64,7 @@ public class SecurityTests : IClassFixture<ConsoleApiFactory>
     {
         var client = Client();
         var id = $"RT_{Guid.NewGuid():N}";
-        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync("/api/jobs", new { jobId = id, maxRetries = 1, priority = 1000 })).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync("/api/jobs", new { jobId = id, jobType = "noop", maxRetries = 1, priority = 1000 })).StatusCode);
 
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsync($"/api/jobs/{id}/retry", null)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsync("/api/jobs/NO_SUCH_JOB/retry", null)).StatusCode);

@@ -1,5 +1,4 @@
-using System.Security.Cryptography;
-using System.Text;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using SkiJobControl.Core.Models;
@@ -8,7 +7,8 @@ namespace SkiJobControl.Core.Repositories;
 
 /// <summary>
 /// JSON-file based repository intended for development and tests. Host and Worker run in separate processes,
-/// so access is serialized with a named (cross-process) mutex instead of an in-process lock.
+/// so access is serialized with an exclusively opened lock file next to the jobs file. A named mutex is not enough:
+/// containers sharing the jobs file through a volume each have their own mutex namespace.
 /// </summary>
 public class FileJobRepository : IJobRepository
 {
@@ -21,8 +21,10 @@ public class FileJobRepository : IJobRepository
         Converters = { new JsonStringEnumConverter() }
     };
 
+    private static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(10);
+
     private readonly string _filePath;
-    private readonly string _mutexName;
+    private readonly string _lockPath;
     private readonly TimeProvider _time;
 
     public FileJobRepository(string? filePath = null, TimeProvider? timeProvider = null, bool seedSampleJobs = true)
@@ -33,8 +35,7 @@ public class FileJobRepository : IJobRepository
             ? filePath
             : Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, filePath));
 
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(_filePath.ToUpperInvariant())))[..16];
-        _mutexName = $"Local\\SkiJobControl_Jobs_{hash}";
+        _lockPath = _filePath + ".lock";
 
         // Lets several processes share a file in a folder that does not exist yet (e.g. start_system.bat's shared\).
         if (Path.GetDirectoryName(_filePath) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
@@ -48,24 +49,28 @@ public class FileJobRepository : IJobRepository
 
     private T WithLock<T>(Func<T> action)
     {
-        using var mutex = new Mutex(false, _mutexName);
-        bool acquired = false;
-        try
+        using (AcquireLock()) return action();
+    }
+
+    /// <summary>
+    /// Opens the lock file exclusively; closing it, or the death of the process, releases the lock.
+    /// The file is never deleted: on Linux another process could then lock the deleted file while a third locks a new one.
+    /// </summary>
+    private FileStream AcquireLock()
+    {
+        var waited = Stopwatch.StartNew();
+        while (true)
         {
             try
             {
-                acquired = mutex.WaitOne(TimeSpan.FromSeconds(10));
+                return new FileStream(_lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
-            catch (AbandonedMutexException)
+            catch (IOException ex)
             {
-                acquired = true; // previous owner crashed; we now own it
+                // Normally a sharing violation; the inner exception tells when it was something else.
+                if (waited.Elapsed > LockTimeout) throw new TimeoutException($"Timed out waiting for lock on {_filePath}", ex);
             }
-            if (!acquired) throw new TimeoutException($"Timed out waiting for lock on {_filePath}");
-            return action();
-        }
-        finally
-        {
-            if (acquired) mutex.ReleaseMutex();
+            Thread.Sleep(Random.Shared.Next(1, 15));
         }
     }
 
@@ -185,7 +190,7 @@ public class FileJobRepository : IJobRepository
             job.Status = JobStatus.Failed;
             job.ExecutionId = null;
             job.LeaseExpireUtc = null;
-            job.LastError = error;
+            job.LastError = JobRetryPolicy.TruncateError(error);
             job.UpdateTimeUtc = NowUtc;
             return (true, true);
         });

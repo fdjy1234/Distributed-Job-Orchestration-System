@@ -92,6 +92,8 @@ docker compose up --scale host=3
 ```
 既有資料庫升級：先停止所有 Console 與 Host，執行 `docs/sql/upgrade_add_execution_id.sql`，再啟動新版。舊版 Host 不檢查 `execution_id`，不可與新版同時執行；升級時仍為 Processing 的任務會在租約過期後自動重排。
 
+若 `job_id` 欄位仍為 `VARCHAR2(64)`，另執行 `docs/sql/upgrade_widen_job_id.sql`，否則超過 64 字元的 JobId 會寫入失敗。
+
 ## 3. 專案結構
 | 專案 | 內容 |
 |---|---|
@@ -106,7 +108,7 @@ docker compose up --scale host=3
 
 ### 4.1 新增任務類型
 1. 在 `SkiJobControl.Worker/Handlers/` 實作 `IJobHandler.ExecuteAsync(JobContext, CancellationToken)`；透過 `context.Progress.Report(0..100)` 回報進度，尊重 `CancellationToken`。
-2. 在 `SkiJobControl.Worker/Program.cs` 以 `registry.Register("my-type", new MyHandler())` 註冊。
+2. 在 `SkiJobControl.Worker/Handlers/DefaultJobHandlers.cs` 以 `.Register("my-type", new MyHandler())` 註冊；未註冊的類型會執行失敗。
 3. 以 `POST /api/jobs { "jobId": "...", "jobType": "my-type", "payload": "..." }` 入列。
 
 ### 4.2 新增遠端指令
@@ -136,9 +138,10 @@ await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
 | 測試 | 範圍 |
 |---|---|
 | `FileJobRepositoryTests` | 租約、回收、重試退避、優先序、排程時間、並發去重 |
-| `FileJobOwnershipTests` / `OracleJobOwnershipTests` | 失去租約的執行不得改動任務；Oracle 版需設定 `SKIJOB_TEST_ORACLE`（空的**測試** schema 連線字串，會清空 `jobs` 表），未設定則略過 |
+| `FileJobOwnershipTests` / `OracleJobOwnershipTests` | 失去租約的執行不得改動任務；API 允許的最大值都能寫入；過長的錯誤訊息會截斷；Oracle 版需設定 `SKIJOB_TEST_ORACLE`（空的**測試** schema 連線字串，會清空 `jobs` 表），未設定則略過 |
 | `WorkerProtocolTests` | 編解碼、非協定行忽略 |
-| `WorkerLoopTests` | 以記憶體 stdin/stdout 驗證完整任務流程、取消、busy 拒絕、租約遺失時不影響新擁有者 |
+| `WorkerLoopTests` | 以記憶體 stdin/stdout 驗證完整任務流程、取消、busy 拒絕、未知任務類型失敗、租約遺失時不影響新擁有者 |
+| `WorkerProcessManagerTests` | 以真實子行程驗證啟動失敗退避、未就緒不派工、啟動逾時、縮減與關閉 |
 | `JobDispatcherTests` / `JobMaintenanceTests` | Moq `IWorkerPool` + `IJobRepository`，含 Pause/Drain、租約遺失取消、回收間隔 |
 | `NodeSessionManagerTests` | 會話取代、序列化寫入、過期清理 |
 | `ConsoleApiTests` | `WebApplicationFactory`：API Key 401/204、`/health`、Jobs API、`/api/jobs/mock`（批次入列、400 驗證、401）、gRPC OpenSession + REST 指令端到端、gRPC 未授權 |
@@ -162,7 +165,7 @@ Dependabot 每週更新 NuGet / Actions / Docker。
 * **gRPC `Unauthenticated`**：Host 與 Console 的 Key 不一致。
 * **節點顯示後消失**：Host 超過 `StaleNodeTimeoutSeconds` 未回報，檢查網路或 `StatusIntervalMs`。
 * **任務一直回到 Pending**：Worker 當機或超時，查看 `LastError` 與 `RetryCount`；達 `MaxRetries` 後轉 Failed，可用 `/api/jobs/{id}/retry`（原子操作，重設 RetryCount；非 Failed 回 409）。
-* **Worker 無法啟動**：確認 `Host:WorkerPath`；Docker 內請用 `WorkerPath=dotnet`、`WorkerArguments=/app/worker/SkiJobControl.Worker.dll`。`appsettings.json` 的預設路徑指向 Debug 建置，以 Release 建置時請改路徑。
+* **Worker 無法啟動**：Host 日誌會重複出現 `Worker start failed N time(s) in a row; next attempt in Ns`，原因見前面的 `[worker PID]` 錯誤輸出；排除後會自動恢復，不需重啟 Host。確認 `Host:WorkerPath`；Docker 內請用 `WorkerPath=dotnet`、`WorkerArguments=/app/worker/SkiJobControl.Worker.dll`。`appsettings.json` 的預設路徑指向 Debug 建置，以 Release 建置時請改路徑。
 * **UI 新增的任務一直是 Pending、Host 沒有接**：Console 與 Host 使用了不同的任務檔。兩邊設定同一個 `Repository:JobsFilePath`（`start_system*.bat` 已設定）。
 * **Host 日誌 `HealthCheck | SessionAlive=False`**：Host 連不上 Console。確認 Console 已啟動、`Host:ConsoleUrl` 指向 gRPC 埠 5250（不是 5249）、兩邊 API Key 一致。
 * **系統事件 Log 沒有內容**：確認右上角顯示「SignalR 已連線」；API Key 錯誤時 SignalR 會連線失敗。

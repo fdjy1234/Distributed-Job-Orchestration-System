@@ -68,6 +68,28 @@ public class FileJobRepositoryTests : IDisposable
         Assert.Equal(ids.Count, ids.Distinct().Count());
     }
 
+    /// <summary>
+    /// The lock must live next to the jobs file: containers share that folder, but not the OS objects behind a named mutex.
+    /// </summary>
+    [Fact]
+    public async Task Operations_WaitForTheLockFileNextToTheJobsFile()
+    {
+        Seed(1);
+        var repo = Repo();
+
+        Task<Job?> dequeue;
+        using (new FileStream(_testFile + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            dequeue = Task.Run(() => repo.DequeueJobAsync("w1", Lease));
+            await Task.Delay(300);
+            Assert.False(dequeue.IsCompleted, "the job was claimed while another process held the lock");
+        }
+
+        // The file stays behind after release (as after a crash) and must not block anyone.
+        Assert.Equal("TEST_001", (await dequeue.WaitAsync(TimeSpan.FromSeconds(10)))!.JobId);
+        Assert.True(File.Exists(_testFile + ".lock"));
+    }
+
     [Fact]
     public async Task RequeueFailedJob_ResetsRetryState_OnlyForFailedJobs()
     {
@@ -196,6 +218,7 @@ public class FileJobRepositoryTests : IDisposable
 
     public void Dispose()
     {
-        if (File.Exists(_testFile)) File.Delete(_testFile);
+        File.Delete(_testFile);
+        File.Delete(_testFile + ".lock");
     }
 }

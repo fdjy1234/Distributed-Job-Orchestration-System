@@ -113,7 +113,7 @@ HealthCheck | SessionAlive=True | SessionUptimeSec=70 | LastStatusSentSecAgo=1.9
 
 ### 2.3 SkiJobControl.Worker（工作行程）
 * `WorkerLoop`：讀 stdin 指令，一次執行一個任務（背景 Task，支援 `CancelJob`），以 `@ski:` JSON 行回報。
-* `IJobHandler` / `JobHandlerRegistry`：依 `Job.JobType` 路由（不分大小寫），可設 fallback。內建 `NoopHandler`（`noop`）與 `SimulatedWorkHandler`（payload `{durationMs, steps, fail}`，註冊為 `sync`、`report`、`cleanup`、`email`、`backup`，並作為未知類型的 fallback，例如模擬任務的 `simulation`）。
+* `IJobHandler` / `JobHandlerRegistry`：依 `Job.JobType` 路由（不分大小寫）。內建 `NoopHandler`（`noop`）與 `SimulatedWorkHandler`（payload `{durationMs, steps, fail}`，註冊為 `simulation`、`sync`、`report`、`cleanup`、`email`、`backup`）。未註冊的類型沒有 fallback，會以 `No handler registered for job type` 失敗，並依 `JobRetryPolicy` 重試到上限後變成 Failed。
 * 完成/失敗由 Worker 直接寫回 Repository（`CompleteJobAsync` / `FailJobAsync`），並附上 `ExecutionId`；若已失去擁有權，結果會被丟棄並回報 `JobFailed`（`Lease lost; result discarded`）。
 
 ### 2.4 SkiJobControl.Core（共用）
@@ -121,14 +121,14 @@ HealthCheck | SessionAlive=True | SessionUptimeSec=70 | LastStatusSentSecAgo=1.9
 * `JobStatus`：`Pending=0, Processing=1, Succeeded=2, Failed=9`。
 * `IJobRepository`：`DequeueJobAsync(workerId, lease)`、`RenewLeaseAsync`、`CompleteJobAsync`、`FailJobAsync`（回傳新狀態，非擁有者為 null）、`AbortJobAsync`（永久失敗，不重試）、`ReclaimExpiredLeasesAsync`、`RequeueFailedJobAsync`、`GetJobByIdAsync`、`EnqueueJobAsync`、`ListJobsAsync`、`GetQueueStatsAsync`。
 * `JobRetryPolicy`：失敗時 `RetryCount < MaxRetries` → 回 Pending，`ScheduledAtUtc = now + min(5s·2^(n-1), 300s)`；否則 Failed。
-* 實作：`FileJobRepository`（跨行程 Mutex + JSON 檔，開發/測試用；檔案不存在時自動建立資料夾並放入範例任務）、`OracleJobRepository`（`FOR UPDATE SKIP LOCKED`，schema 見 `docs/sql/jobs_oracle.sql`）。
+* 實作：`FileJobRepository`（JSON 檔，以同資料夾的 `<檔名>.lock` 做跨行程與跨容器互斥，開發/測試用；所有行程須在同一台機器上，不支援 NFS 等網路磁碟；檔案不存在時自動建立資料夾並放入範例任務）、`OracleJobRepository`（`FOR UPDATE SKIP LOCKED`，schema 見 `docs/sql/jobs_oracle.sql`）。
 * `JobRepositoryFactory`：由 `Repository` 設定區段或環境變數 `SKIJOB_REPOSITORY_PROVIDER / SKIJOB_REPOSITORY_CONNECTION / SKIJOB_JOBS_FILE` 建立，Host 以相同環境變數傳給 Worker。
 * `Protocol/WorkerProtocol`：Host↔Worker 協定（見 3.4）。
 
 ### 2.5 SkiJobControl.Protos
 `JobControlService.OpenSession(stream NodeStatus) returns (stream ControlCommand)`
 * `NodeStatus`：node_id, cpu_usage, ram_usage_mb（Host + 所有 Worker）, active_workers, workers[], paused, draining, pool_size, host_name, version。
-* `WorkerInfo`：process_id, job_id, status（`Idle` / `Assigned` / `Running` / `Exiting`）, job_started_at_unix_ms（未執行時為 0）, progress（0–100）。
+* `WorkerInfo`：process_id, job_id, status（`Starting` / `Idle` / `Assigned` / `Running` / `Exiting`）, job_started_at_unix_ms（未執行時為 0）, progress（0–100）。
 * `ControlCommand`：command_id + payload：`terminate_worker{process_id, job_id}`、`pause_node`、`resume_node`、`scale_pool{pool_size}`、`drain_node`。
 
 ## 3. 流程
@@ -147,6 +147,7 @@ stateDiagram-v2
 * **操作者終止**（`terminate`）→ 永久 Failed（Worker 行程結束後由 `HostService` 呼叫 `AbortJobAsync`），不重試。
 * **Worker 當機 / 任務逾時 / 租約過期** → `FailJobAsync` 依 `JobRetryPolicy` 重排。
 * **租約續租失敗**（被其他 Host 回收）→ Host 向 Worker 送 `CancelJob`，避免重複執行。
+* **Worker 啟動失敗**（無法啟動，或未執行任務就意外結束）→ 以 1s→30s 指數退避補足行程池，任一 Worker 回報 `Ready` 後歸零。Worker 回報 `Ready` 前狀態為 `Starting`，不會分派任務；60 秒內未回報則終止並視為啟動失敗。執行任務中當機的 Worker 會立即補足。
 * **擁有權檢查**：每次 `DequeueJobAsync` 都會產生新的 `ExecutionId`。續租、完成、失敗、終止都必須帶上它，且只在任務仍為 Processing 並由該次執行擁有時生效；否則不做任何變更。因此失去租約的舊執行無法改動新擁有者的任務，已完成的任務也不會被改回 Pending。只比對 `WorkerId`（nodeId）不夠，因為同一節點可能再次取得同一任務。
 * 此機制保護的是任務**狀態**；處理器的外部副作用（寄信、寫入其他系統）在租約遺失時仍可能發生兩次，處理器應設計為可重複執行。
 
@@ -219,7 +220,7 @@ Web UI 另會寫入本機事件（SignalR 連線成功/中斷/重連、產生 Jo
 * 非 Development 環境未設定 Key（且未明確 `Security:AllowAnonymous=true`）或 Key < 16 字元時拒絕啟動；docker-compose 以 Production 執行並強制 `SKIJOB_API_KEY`。
 * Query string `access_token` 只接受於 `/hubs/*`（瀏覽器 WebSocket 無法帶標頭），避免 Key 出現在 REST 存取日誌。
 * `/api/*` 依來源 IP 固定視窗限流（`Security:RateLimitPerMinute`，429），限流在驗證之前以抵擋暴力猜測。
-* 輸入驗證：JobId / NodeId 限 `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`；JobType ≤64；Payload ≤64KB 且須為合法 JSON；Priority ±1000；MaxRetries 0–20。gRPC 非法 NodeId 回 `InvalidArgument`。錯誤一律為 RFC 7807 ProblemDetails。
+* 輸入驗證：JobId / NodeId 限 `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`；JobType 必填、≤64；Payload ≤64KB 且須為合法 JSON；Priority ±1000；MaxRetries 0–20。`LastError` 超過 2000 bytes（UTF-8）時截斷。gRPC 非法 NodeId 回 `InvalidArgument`。錯誤一律為 RFC 7807 ProblemDetails。
 * 請求大小：Kestrel body 1MB、gRPC 訊息 1MB；關閉 `Server` 標頭；非 Development 啟用 HSTS。
 * Web UI：無 inline script/style，SignalR client 本地化於 `wwwroot/lib`，嚴格 CSP（`script-src 'self'`）；所有動態內容經 escape，事件以 `data-*` 委派，杜絕屬性注入 XSS。系統事件 Log 的訊息含 Host 回報的 NodeId / JobId，一律以 `textContent` 寫入，不經 HTML 解析。
 * `POST /api/jobs/mock`：`count` 限 1–200、`prefix` 限英數 ≤16、`durationMs` 0–600000，避免單次請求灌爆佇列。
