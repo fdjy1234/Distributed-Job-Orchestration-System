@@ -238,7 +238,8 @@ public class WorkerLoopTests : IDisposable
 
     public void Dispose()
     {
-        if (File.Exists(_file)) File.Delete(_file);
+        File.Delete(_file);
+        File.Delete(_file + ".lock");
     }
 
     /// <summary>The loop writes lines while the test polls <see cref="ToString"/>; StringWriter alone is not thread-safe.</summary>

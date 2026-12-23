@@ -88,7 +88,11 @@ public sealed class FileJobOwnershipTests : JobOwnershipContract, IDisposable
     [Fact] public Task FinishedJob_CannotBeChangedByItsOwnExecution() => FinishedJob_CannotBeChangedByItsOwnExecutionCore();
     [Fact] public Task Owner_CanFailWithRetry_AndAbortWithoutRetry() => Owner_CanFailWithRetry_AndAbortWithoutRetryCore();
 
-    public void Dispose() => File.Delete(_file);
+    public void Dispose()
+    {
+        File.Delete(_file);
+        File.Delete(_file + ".lock");
+    }
 }
 
 /// <summary>

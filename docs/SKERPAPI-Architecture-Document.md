@@ -121,7 +121,7 @@ HealthCheck | SessionAlive=True | SessionUptimeSec=70 | LastStatusSentSecAgo=1.9
 * `JobStatus`：`Pending=0, Processing=1, Succeeded=2, Failed=9`。
 * `IJobRepository`：`DequeueJobAsync(workerId, lease)`、`RenewLeaseAsync`、`CompleteJobAsync`、`FailJobAsync`（回傳新狀態，非擁有者為 null）、`AbortJobAsync`（永久失敗，不重試）、`ReclaimExpiredLeasesAsync`、`RequeueFailedJobAsync`、`GetJobByIdAsync`、`EnqueueJobAsync`、`ListJobsAsync`、`GetQueueStatsAsync`。
 * `JobRetryPolicy`：失敗時 `RetryCount < MaxRetries` → 回 Pending，`ScheduledAtUtc = now + min(5s·2^(n-1), 300s)`；否則 Failed。
-* 實作：`FileJobRepository`（跨行程 Mutex + JSON 檔，開發/測試用；檔案不存在時自動建立資料夾並放入範例任務）、`OracleJobRepository`（`FOR UPDATE SKIP LOCKED`，schema 見 `docs/sql/jobs_oracle.sql`）。
+* 實作：`FileJobRepository`（JSON 檔，以同資料夾的 `<檔名>.lock` 做跨行程與跨容器互斥，開發/測試用；所有行程須在同一台機器上，不支援 NFS 等網路磁碟；檔案不存在時自動建立資料夾並放入範例任務）、`OracleJobRepository`（`FOR UPDATE SKIP LOCKED`，schema 見 `docs/sql/jobs_oracle.sql`）。
 * `JobRepositoryFactory`：由 `Repository` 設定區段或環境變數 `SKIJOB_REPOSITORY_PROVIDER / SKIJOB_REPOSITORY_CONNECTION / SKIJOB_JOBS_FILE` 建立，Host 以相同環境變數傳給 Worker。
 * `Protocol/WorkerProtocol`：Host↔Worker 協定（見 3.4）。
 

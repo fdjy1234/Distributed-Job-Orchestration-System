@@ -37,7 +37,8 @@ public class ConsoleApiFactory : WebApplicationFactory<Program>
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);
-        if (File.Exists(JobsFile)) File.Delete(JobsFile);
+        File.Delete(JobsFile);
+        File.Delete(JobsFile + ".lock");
     }
 }
 
