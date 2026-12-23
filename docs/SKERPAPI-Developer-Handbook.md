@@ -140,7 +140,8 @@ await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
 | 測試 | 範圍 |
 |---|---|
 | `FileJobRepositoryTests` | 租約、回收、重試退避、優先序、排程時間、並發去重 |
-| `FileJobOwnershipTests` / `OracleJobOwnershipTests` | 失去租約的執行不得改動任務；API 允許的最大值都能寫入；過長的錯誤訊息會截斷；Oracle 版需設定 `SKIJOB_TEST_ORACLE`（空的**測試** schema 連線字串，會清空 `jobs` 表），未設定則略過 |
+| `FileJobRepositoryContractTests` / `OracleJobRepositoryContractTests` | 兩種 Repository 共用的規則：優先序、併發取出、回收與續租、重新入列、查詢與統計；失去租約的執行不得改動任務；API 允許的最大值都能寫入；過長的錯誤訊息會截斷；Oracle 版需設定 `SKIJOB_TEST_ORACLE`（空的**測試** schema 連線字串，會清空 `jobs` 表），未設定則略過 |
+| `FileHostCrashTests` / `OracleHostCrashTests` | 強制關閉執行任務中的真實 Host 行程（僅 Host，或連同 Worker），驗證另一個 Host 接手完成，且只扣一次重試 |
 | `WorkerProtocolTests` | 編解碼、非協定行忽略 |
 | `WorkerLoopTests` | 以記憶體 stdin/stdout 驗證完整任務流程、取消、busy 拒絕、未知任務類型失敗、租約遺失時不影響新擁有者 |
 | `WorkerProcessManagerTests` | 以真實子行程驗證啟動失敗退避、未就緒不派工、啟動逾時、縮減與關閉 |
@@ -158,7 +159,16 @@ await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
 CI（`.github/workflows/ci.yml`）在每次 push 到 `master` / `main` 與每個 PR 執行：
 * Windows 與 Ubuntu 各跑一次 Release `-warnaserror` 建置與測試，上傳測試結果（`test-results-<os>`）。
 * Ubuntu 上執行 `dotnet list package --vulnerable --include-transitive`，有弱點即失敗。
+* `Oracle tests`：以 `gvenzl/oracle-free` 容器執行 `docs/sql/jobs_oracle.sql`，再執行所有 `Oracle*` 測試；其他工作未設定 `SKIJOB_TEST_ORACLE`，會略過這些測試。
 * 建置與測試通過後，建置 Console / Host 的 Docker image。
+
+本機執行 Oracle 測試（Linux / macOS / Git Bash）：
+```bash
+docker run -d --name skijob-oracle -p 127.0.0.1:1521:1521 -e ORACLE_PASSWORD=test1234 -e APP_USER=skijob -e APP_USER_PASSWORD=test1234 gvenzl/oracle-free:23-slim-faststart
+docker exec skijob-oracle healthcheck.sh   # 重複執行到成功為止
+docker exec -i skijob-oracle sqlplus -s skijob/test1234@//localhost/FREEPDB1 < docs/sql/jobs_oracle.sql
+SKIJOB_TEST_ORACLE="User Id=skijob;Password=test1234;Data Source=//localhost:1521/FREEPDB1" dotnet test SkiJobControl.Tests
+```
 
 Dependabot 每週更新 NuGet / Actions / Docker。
 

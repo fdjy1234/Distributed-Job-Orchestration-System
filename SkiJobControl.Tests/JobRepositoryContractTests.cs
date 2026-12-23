@@ -7,10 +7,10 @@ using SkiJobControl.Core.Repositories;
 namespace SkiJobControl.Tests;
 
 /// <summary>
-/// Rules every <see cref="IJobRepository"/> must follow: an execution that lost its lease cannot change a job that now
+/// Rules every <see cref="IJobRepository"/> must follow, e.g. an execution that lost its lease cannot change a job that now
 /// belongs to somebody else, and everything the API accepts can be stored. Run against the file store always, and against Oracle when configured.
 /// </summary>
-public abstract class JobOwnershipContract
+public abstract class JobRepositoryContract
 {
     private static readonly TimeSpan Lease = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan AlreadyExpired = TimeSpan.FromMinutes(-1);
@@ -89,6 +89,79 @@ public abstract class JobOwnershipContract
         Assert.Equal("J", (await Repo.DequeueJobAsync("node-2", Lease))?.JobId); // due at once
     }
 
+    protected async Task Dequeue_TakesTheHighestPriorityThenTheOldest_AndSkipsJobsNotDueCore()
+    {
+        await Repo.EnqueueJobAsync(new Job { JobId = "LOW", JobType = "noop", Payload = "{}" });
+        await Repo.EnqueueJobAsync(new Job { JobId = "FUTURE", JobType = "noop", Payload = "{}", Priority = 9, ScheduledAtUtc = DateTime.UtcNow.AddHours(1) });
+        await Repo.EnqueueJobAsync(new Job { JobId = "HIGH_1", JobType = "noop", Payload = "{}", Priority = 5, ScheduledAtUtc = DateTime.UtcNow.AddHours(-1) });
+        await Task.Delay(20);
+        await Repo.EnqueueJobAsync(new Job { JobId = "HIGH_2", JobType = "noop", Payload = "{}", Priority = 5 });
+
+        var order = new List<string?>();
+        for (int i = 0; i < 4; i++) order.Add((await Repo.DequeueJobAsync("node-1", Lease))?.JobId);
+
+        Assert.Equal(["HIGH_1", "HIGH_2", "LOW", null], order);
+    }
+
+    protected async Task ConcurrentDequeues_NeverReturnTheSameJobTwiceCore()
+    {
+        for (int i = 0; i < 20; i++) await Repo.EnqueueJobAsync(new Job { JobId = $"J{i}", JobType = "noop", Payload = "{}" });
+        var repo = Repo;
+
+        // Each "node" keeps asking until the queue looks empty to it.
+        var claimed = await Task.WhenAll(Enumerable.Range(0, 8).Select(n => Task.Run(async () =>
+        {
+            var mine = new List<string>();
+            while (await repo.DequeueJobAsync($"node-{n}", Lease) is { } job) mine.Add(job.JobId);
+            return mine;
+        })));
+
+        var ids = claimed.SelectMany(c => c).ToList();
+        Assert.Equal(20, ids.Count);
+        Assert.Equal(20, ids.Distinct().Count());
+    }
+
+    protected async Task ExpiredLease_IsReclaimed_UnlessItWasRenewedCore()
+    {
+        foreach (var id in new[] { "LOST", "KEPT" }) await Repo.EnqueueJobAsync(new Job { JobId = id, JobType = "noop", Payload = "{}" });
+        var claims = new[] { (await Repo.DequeueJobAsync("node-1", AlreadyExpired))!, (await Repo.DequeueJobAsync("node-1", AlreadyExpired))! };
+        Assert.True(await Repo.RenewLeaseAsync("KEPT", claims.Single(j => j.JobId == "KEPT").ExecutionId!, Lease));
+
+        Assert.Equal(1, await Repo.ReclaimExpiredLeasesAsync());
+
+        var lost = (await Repo.GetJobByIdAsync("LOST"))!;
+        Assert.Equal((JobStatus.Pending, 1, "Lease expired", null), (lost.Status, lost.RetryCount, lost.LastError, lost.WorkerId));
+        Assert.False(lost.IsDue(DateTime.UtcNow)); // backs off
+        Assert.Equal(JobStatus.Processing, (await Repo.GetJobByIdAsync("KEPT"))!.Status);
+    }
+
+    protected async Task FailedJob_CanBeRequeuedWithAFreshRetryBudgetCore()
+    {
+        await Repo.EnqueueJobAsync(new Job { JobId = "J", JobType = "noop", Payload = "{}", MaxRetries = 0 });
+        Assert.False(await Repo.RequeueFailedJobAsync("J")); // still Pending
+        var id = (await Repo.DequeueJobAsync("node-1", Lease))!.ExecutionId!;
+        Assert.Equal(JobStatus.Failed, await Repo.FailJobAsync("J", id, "boom"));
+
+        Assert.True(await Repo.RequeueFailedJobAsync("J"));
+        Assert.False(await Repo.RequeueFailedJobAsync("missing"));
+
+        Assert.Equal("J", (await Repo.DequeueJobAsync("node-2", Lease))?.JobId);
+    }
+
+    protected async Task DuplicateId_IsRejected_AndQueriesFilterByStatusCore()
+    {
+        foreach (var id in new[] { "A", "B", "C" }) await Repo.EnqueueJobAsync(new Job { JobId = id, JobType = "noop", Payload = "{}" });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Repo.EnqueueJobAsync(new Job { JobId = "A", JobType = "noop", Payload = "{}" }));
+        var done = (await Repo.DequeueJobAsync("node-1", Lease))!;
+        Assert.True(await Repo.CompleteJobAsync(done.JobId, done.ExecutionId!));
+
+        Assert.Equal(new QueueStats(2, 0, 1, 0), await Repo.GetQueueStatsAsync());
+        Assert.Equal(3, (await Repo.ListJobsAsync()).Count);
+        Assert.Equal(done.JobId, Assert.Single(await Repo.ListJobsAsync(JobStatus.Succeeded)).JobId);
+        Assert.Single(await Repo.ListJobsAsync(JobStatus.Pending, take: 1));
+        Assert.Null(await Repo.GetJobByIdAsync("missing"));
+    }
+
     /// <summary>The largest values <c>POST /api/jobs</c> accepts must fit in every store.</summary>
     protected async Task LargestJobTheApiAccepts_IsStoredUnchangedCore(char payloadChar)
     {
@@ -130,16 +203,21 @@ public abstract class JobOwnershipContract
     }
 }
 
-public sealed class FileJobOwnershipTests : JobOwnershipContract, IDisposable
+public sealed class FileJobRepositoryContractTests : JobRepositoryContract, IDisposable
 {
     private readonly string _file = Path.Combine(Path.GetTempPath(), $"ownership_{Guid.NewGuid():N}.json");
 
-    public FileJobOwnershipTests() => Repo = new FileJobRepository(_file, seedSampleJobs: false);
+    public FileJobRepositoryContractTests() => Repo = new FileJobRepository(_file, seedSampleJobs: false);
 
     protected override IJobRepository Repo { get; }
 
     [Fact] public Task StaleExecution_CannotChangeTheJob() => StaleExecution_CannotChangeTheJobCore();
     [Fact] public Task FinishedJob_CannotBeChangedByItsOwnExecution() => FinishedJob_CannotBeChangedByItsOwnExecutionCore();
+    [Fact] public Task Dequeue_TakesTheHighestPriorityThenTheOldest_AndSkipsJobsNotDue() => Dequeue_TakesTheHighestPriorityThenTheOldest_AndSkipsJobsNotDueCore();
+    [Fact] public Task ConcurrentDequeues_NeverReturnTheSameJobTwice() => ConcurrentDequeues_NeverReturnTheSameJobTwiceCore();
+    [Fact] public Task ExpiredLease_IsReclaimed_UnlessItWasRenewed() => ExpiredLease_IsReclaimed_UnlessItWasRenewedCore();
+    [Fact] public Task FailedJob_CanBeRequeuedWithAFreshRetryBudget() => FailedJob_CanBeRequeuedWithAFreshRetryBudgetCore();
+    [Fact] public Task DuplicateId_IsRejected_AndQueriesFilterByStatus() => DuplicateId_IsRejected_AndQueriesFilterByStatusCore();
     [Fact] public Task Owner_CanReleaseWithoutUsingARetry() => Owner_CanReleaseWithoutUsingARetryCore();
     [Fact] public Task Owner_CanFailWithRetry_AndAbortWithoutRetry() => Owner_CanFailWithRetry_AndAbortWithoutRetryCore();
     [Theory, InlineData('a'), InlineData('中')] public Task LargestJobTheApiAccepts_IsStoredUnchanged(char payloadChar) => LargestJobTheApiAccepts_IsStoredUnchangedCore(payloadChar);
@@ -156,13 +234,14 @@ public sealed class FileJobOwnershipTests : JobOwnershipContract, IDisposable
 /// Needs an Oracle database: set <see cref="OracleFactAttribute.EnvVar"/> to the connection string of an EMPTY TEST schema
 /// with <c>docs/sql/jobs_oracle.sql</c> applied. Every test deletes all rows of its <c>jobs</c> table.
 /// </summary>
-public sealed class OracleJobOwnershipTests : JobOwnershipContract
+[Collection(OracleFactAttribute.Collection)]
+public sealed class OracleJobRepositoryContractTests : JobRepositoryContract
 {
     private IJobRepository? _repo;
 
-    protected override IJobRepository Repo => _repo ??= Create();
+    protected override IJobRepository Repo => _repo ??= CreateEmpty();
 
-    private static OracleJobRepository Create()
+    public static OracleJobRepository CreateEmpty()
     {
         var connectionString = Environment.GetEnvironmentVariable(OracleFactAttribute.EnvVar)!;
         using var connection = new OracleConnection(connectionString);
@@ -172,6 +251,11 @@ public sealed class OracleJobOwnershipTests : JobOwnershipContract
 
     [OracleFact] public Task StaleExecution_CannotChangeTheJob() => StaleExecution_CannotChangeTheJobCore();
     [OracleFact] public Task FinishedJob_CannotBeChangedByItsOwnExecution() => FinishedJob_CannotBeChangedByItsOwnExecutionCore();
+    [OracleFact] public Task Dequeue_TakesTheHighestPriorityThenTheOldest_AndSkipsJobsNotDue() => Dequeue_TakesTheHighestPriorityThenTheOldest_AndSkipsJobsNotDueCore();
+    [OracleFact] public Task ConcurrentDequeues_NeverReturnTheSameJobTwice() => ConcurrentDequeues_NeverReturnTheSameJobTwiceCore();
+    [OracleFact] public Task ExpiredLease_IsReclaimed_UnlessItWasRenewed() => ExpiredLease_IsReclaimed_UnlessItWasRenewedCore();
+    [OracleFact] public Task FailedJob_CanBeRequeuedWithAFreshRetryBudget() => FailedJob_CanBeRequeuedWithAFreshRetryBudgetCore();
+    [OracleFact] public Task DuplicateId_IsRejected_AndQueriesFilterByStatus() => DuplicateId_IsRejected_AndQueriesFilterByStatusCore();
     [OracleFact] public Task Owner_CanReleaseWithoutUsingARetry() => Owner_CanReleaseWithoutUsingARetryCore();
     [OracleFact] public Task Owner_CanFailWithRetry_AndAbortWithoutRetry() => Owner_CanFailWithRetry_AndAbortWithoutRetryCore();
     [OracleTheory, InlineData('a'), InlineData('中')] public Task LargestJobTheApiAccepts_IsStoredUnchanged(char payloadChar) => LargestJobTheApiAccepts_IsStoredUnchangedCore(payloadChar);
@@ -181,6 +265,9 @@ public sealed class OracleJobOwnershipTests : JobOwnershipContract
 public sealed class OracleFactAttribute : FactAttribute
 {
     public const string EnvVar = "SKIJOB_TEST_ORACLE";
+
+    /// <summary>Test classes that share the database must not run at the same time.</summary>
+    public const string Collection = "Oracle";
 
     public OracleFactAttribute()
     {
