@@ -90,6 +90,7 @@
     const systemLog = document.getElementById('system-log');
     const MAX_LOGS = 300;
     let logs = []; // newest first
+    let consoleVersion = null;
     let newLogs = []; // not shown yet
     const logTime = new Intl.DateTimeFormat('zh-TW', { hour12: false, timeStyle: 'medium' }); // creating one per row is slow
     const logDateTime = new Intl.DateTimeFormat('zh-TW', { hour12: false, dateStyle: 'short', timeStyle: 'medium' });
@@ -436,13 +437,14 @@
                 </div>`;
             }).join('');
 
+            const otherVersion = consoleVersion && node.version && node.version !== consoleVersion;
             const flag = node.draining ? 'DRAINING' : node.paused ? 'PAUSED' : '';
             return `
                 <div class="card ${node.draining ? 'draining' : node.paused ? 'paused' : ''}">
                     <div class="node-header">
                         <div>
                             <div class="node-id">${id}</div>
-                            <div class="node-sub">${esc(node.hostName)} ${node.version ? 'v' + esc(node.version) : ''} ${flag ? '· <b>' + flag + '</b>' : ''}</div>
+                            <div class="node-sub">${esc(node.hostName)} ${node.version ? 'v' + esc(node.version) : ''} ${otherVersion ? '· <b>版本與 Console 不同</b>' : ''} ${flag ? '· <b>' + flag + '</b>' : ''}</div>
                         </div>
                         <div class="badge ${active > 0 ? 'badge-busy' : ''}">${active}/${poolSize} busy</div>
                     </div>
@@ -484,6 +486,9 @@
         try {
             const me = await api('/api/auth/me');
             document.body.classList.toggle('read-only', !me.canOperate);
+            consoleVersion = me.version;
+            document.getElementById('version').textContent = 'v' + me.version;
+            renderNodes();
         } catch (err) {
             console.warn('role unknown', err);
         }

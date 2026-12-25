@@ -2,7 +2,7 @@
 # Host image bundles the Worker so the Host can spawn it as a child process.
 FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 WORKDIR /src
-COPY SkiJobControl.slnx ./
+COPY SkiJobControl.slnx Directory.Build.props ./
 COPY SkiJobControl.Core/SkiJobControl.Core.csproj SkiJobControl.Core/
 COPY SkiJobControl.Protos/SkiJobControl.Protos.csproj SkiJobControl.Protos/
 COPY SkiJobControl.Host/SkiJobControl.Host.csproj SkiJobControl.Host/
@@ -12,10 +12,12 @@ COPY SkiJobControl.Core/ SkiJobControl.Core/
 COPY SkiJobControl.Protos/ SkiJobControl.Protos/
 COPY SkiJobControl.Host/ SkiJobControl.Host/
 COPY SkiJobControl.Worker/ SkiJobControl.Worker/
-RUN dotnet publish SkiJobControl.Host/SkiJobControl.Host.csproj -c Release -o /app/host --no-restore \
- && dotnet publish SkiJobControl.Worker/SkiJobControl.Worker.csproj -c Release -o /app/worker --no-restore
+ARG VERSION=0.0.0-dev
+RUN dotnet publish SkiJobControl.Host/SkiJobControl.Host.csproj -c Release -o /app/host --no-restore -p:Version="$VERSION" \
+ && dotnet publish SkiJobControl.Worker/SkiJobControl.Worker.csproj -c Release -o /app/worker --no-restore -p:Version="$VERSION"
 
 FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS runtime
+LABEL org.opencontainers.image.source=https://github.com/fdjy1234/Distributed-Job-Orchestration-System
 WORKDIR /app
 COPY --from=build /app/host ./
 COPY --from=build /app/worker ./worker/

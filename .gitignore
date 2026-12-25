@@ -483,3 +483,6 @@ $RECYCLE.BIN/
 
 # Runtime job store used by start_system*.bat (created and seeded on first run)
 shared/
+
+# scripts/package.sh
+dist/

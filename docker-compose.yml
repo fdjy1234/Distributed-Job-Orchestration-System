@@ -3,6 +3,8 @@ services:
     build:
       context: .
       dockerfile: SkiJobControl.Console/Dockerfile
+      args:
+        VERSION: ${SKIJOB_VERSION:-0.0.0-dev}
     ports:
       - "5249:5249"   # Web UI / REST / SignalR
       - "5250:5250"   # gRPC (h2c)
@@ -25,6 +27,8 @@ services:
     build:
       context: .
       dockerfile: SkiJobControl.Host/Dockerfile
+      args:
+        VERSION: ${SKIJOB_VERSION:-0.0.0-dev}
     depends_on:
       - console
     environment:

@@ -63,5 +63,6 @@ Host 每 10 秒輸出一行 `HealthCheck`：
 ## 文件
 * [架構說明書](docs/SKERPAPI-Architecture-Document.md)
 * [開發人員手冊](docs/SKERPAPI-Developer-Handbook.md)（設定鍵、擴充指引、FAQ）
+* [發布、升級與退回](docs/SKERPAPI-Release-and-Upgrade.md)
 * [備份與還原](docs/SKERPAPI-Backup-and-Restore.md)
 * 設定範例：[`docs/config/`](docs/config/)；Oracle schema：[`docs/sql/jobs_oracle.sql`](docs/sql/jobs_oracle.sql)

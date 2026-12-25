@@ -11,7 +11,7 @@
 | 資料庫 | Oracle schema | [第 2 節](#2-備份-oracle) |
 | 設定與 Key | `appsettings.Production.json`、環境變數、`.env` | 存放在密碼管理系統；內含 Key，不要與資料庫備份放在一起 |
 | TLS 憑證、負載平衡器設定 | 各主機 | 依公司既有方式 |
-| 程式 | Git 版本或 Docker image | 記下正式環境使用的版本，還原時使用同一版 |
+| 程式 | [Releases](SKERPAPI-Release-and-Upgrade.md) | 記下正式環境使用的版本（顯示在 Web UI 標題旁），還原時使用同一版 |
 
 兩次備份之間的資料會遺失：每天備份一次，最多會遺失一天的任務。若不能接受，請 DBA 啟用 ARCHIVELOG 與 RMAN，即可還原到故障前的時間點；還原後同樣要執行步驟 4。
 
