@@ -89,5 +89,13 @@ public sealed class ApiKeyEntry
 
     public string Key { get; set; } = "";
 
-    public ApiKeyRole? Role { get; set; }
+    /// <summary>
+    /// Name of an <see cref="ApiKeyRole"/>. A string because the configuration binder silently drops list entries
+    /// it cannot convert, so a typo would go unnoticed.
+    /// </summary>
+    public string? Role { get; set; }
+
+    /// <summary>The role, or null if <see cref="Role"/> does not name one.</summary>
+    public ApiKeyRole? ParsedRole =>
+        Enum.GetValues<ApiKeyRole>().Cast<ApiKeyRole?>().FirstOrDefault(r => string.Equals(r.ToString(), Role?.Trim(), StringComparison.OrdinalIgnoreCase));
 }

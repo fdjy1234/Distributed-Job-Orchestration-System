@@ -261,7 +261,7 @@ Web UI 另會顯示本機事件，不會保存（SignalR 連線成功/中斷/重
 * 請求大小：Kestrel body 1MB、gRPC 訊息 1MB；關閉 `Server` 標頭；非 Development 啟用 HSTS。
 * Web UI：無 inline script/style，SignalR client 本地化於 `wwwroot/lib`，嚴格 CSP（`script-src 'self'`）；所有動態內容經 escape，事件以 `data-*` 委派，杜絕屬性注入 XSS。系統事件 Log 的訊息含 Host 回報的 NodeId / JobId，一律以 `textContent` 寫入，不經 HTML 解析。
 * `POST /api/jobs/mock`：`count` 限 1–200、`prefix` 限英數 ≤16、`durationMs` 0–600000，避免單次請求灌爆佇列。
-* 稽核記錄 Key 的 `Name`：`SkiJobControl.Audit` 日誌類別可獨立導向 SIEM。
+* 稽核記錄 Key 的 `Name`，角色不足而被拒絕的 REST / SignalR 請求記為 `access.denied`：`SkiJobControl.Audit` 日誌類別可獨立導向 SIEM。
 * 設定 `Console:CertificatePath` 後兩個埠皆走 TLS；Host 的 `ConsoleUrl` 改為 `https://`。
 * gRPC 會話綁定首個 `NodeId`，重複 NodeId 連入會記錄原 peer 並取代。
 * 供應鏈：CI 執行 `dotnet list package --vulnerable --include-transitive`，Dependabot 每週更新。

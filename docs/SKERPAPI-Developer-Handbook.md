@@ -31,7 +31,7 @@ dotnet test SkiJobControl.Tests
 | `Console` | `JobRetentionDays` | 30 | 成功或失敗的任務（最後更新後）與系統事件保留的天數，逾期**永久刪除**；0 為永久保留。Console 啟動時與之後每小時清理一次。任務刪除後，相同的 JobId 可再次使用 |
 | `Console` | `TrustedProxies` | 空 | 負載平衡器的 IP 或網段（如 `10.0.0.0/24`）；只採信來自這些位址的 `X-Forwarded-For`。有 Console 備援時必須設定（架構說明書 6.1） |
 | `Security` | `ApiKey` | — | 共用 Key，擁有所有角色。非 Development 環境必須設定此項或 `Keys`，且 Key ≥ 16 字元，否則啟動失敗 |
-| `Security` | `Keys` | 空 | 每人／每個工具一把 Key：`Name`（寫入稽核日誌）、`Key`、`Role`（`Viewer` / `Operator` / `Host`）。環境變數寫法 `Security__Keys__0__Name`。名稱或 Key 重複、角色無效時啟動失敗 |
+| `Security` | `Keys` | 空 | 每人／每個工具一把 Key：`Name`（寫入稽核日誌，可用中文，不可含空白）、`Key`、`Role`（`Viewer` / `Operator` / `Host`）。環境變數寫法 `Security__Keys__0__Name`。名稱或 Key 重複、角色無效時啟動失敗 |
 | `Security` | `AllowAnonymous` | false | 僅在前端代理已驗證時設 true，允許非 Development 無 Key 啟動 |
 | `Security` | `RateLimitPerMinute` | 300 | `/api/*` 每個來源 IP 每分鐘上限（0 = 停用），超過回 429 |
 | `Host` | `ConsoleUrl` | http://localhost:5250 | |

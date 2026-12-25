@@ -31,7 +31,7 @@ public sealed record ApiKeyIdentity(string Name, IReadOnlyList<ApiKeyRole> Roles
         if (!string.IsNullOrWhiteSpace(security.ApiKey) && ApiKeyDefaults.Matches(presented, security.ApiKey)) found = Shared;
         foreach (var key in security.Keys)
         {
-            if (ApiKeyDefaults.Matches(presented, key.Key)) found = new ApiKeyIdentity(key.Name, [key.Role!.Value]);
+            if (ApiKeyDefaults.Matches(presented, key.Key)) found = new ApiKeyIdentity(key.Name, [key.ParsedRole!.Value]);
         }
         return found;
     }
