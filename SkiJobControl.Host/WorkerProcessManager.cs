@@ -289,7 +289,7 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
         }
     }
 
-    public bool AssignJob(int pid, string jobId, string executionId)
+    public bool AssignJob(int pid, string jobId, string executionId, TimeSpan? timeout)
     {
         lock (_lock)
         {
@@ -299,6 +299,7 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
             {
                 info.CurrentJobId = jobId;
                 info.CurrentExecutionId = executionId;
+                info.JobTimeout = timeout;
                 // Record start time at assignment so a worker that never acknowledges still times out
                 info.JobStartedUtc = _time.GetUtcNow().UtcDateTime;
                 WriteCommand(info, WorkerCommand.StartJob(jobId, executionId));
@@ -367,19 +368,19 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
         }
     }
 
-    /// <summary>Kills workers whose current job has been running longer than <paramref name="timeout"/>.</summary>
+    /// <summary>Kills workers whose current job has been running longer than its own timeout, or else <paramref name="timeout"/>.</summary>
     public IReadOnlyList<WorkerSnapshot> KillTimedOutWorkers(TimeSpan timeout)
     {
         KillWorkersThatDidNotStart();
 
         var now = _time.GetUtcNow().UtcDateTime;
         var victims = GetPoolSnapshot()
-            .Where(w => w.CurrentJobId is not null && w.JobStartedUtc is { } start && now - start > timeout)
+            .Where(w => w.CurrentJobId is not null && w.JobStartedUtc is { } start && now - start > (w.JobTimeout ?? timeout))
             .ToList();
 
         foreach (var v in victims)
         {
-            _logger.LogWarning("Worker {Pid} exceeded job timeout ({Timeout}) on job {JobId}; killing.", v.ProcessId, timeout, v.CurrentJobId);
+            _logger.LogWarning("Worker {Pid} exceeded job timeout ({Timeout}) on job {JobId}; killing.", v.ProcessId, v.JobTimeout ?? timeout, v.CurrentJobId);
             KillWorker(v.ProcessId, v.CurrentJobId, WorkerLossReason.JobTimeout);
         }
         return victims;
@@ -433,7 +434,7 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
     {
         lock (_lock)
         {
-            return _pool.Select(w => new WorkerSnapshot(w.Pid, w.CurrentJobId, w.CurrentExecutionId, w.Status, w.JobStartedUtc, w.Progress)).ToList();
+            return _pool.Select(w => new WorkerSnapshot(w.Pid, w.CurrentJobId, w.CurrentExecutionId, w.Status, w.JobStartedUtc, w.Progress, w.JobTimeout)).ToList();
         }
     }
 
@@ -516,6 +517,7 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
         public bool Ready { get; set; }
         public bool TerminateRequested { get; set; }
         public DateTime? JobStartedUtc { get; set; }
+        public TimeSpan? JobTimeout { get; set; }
         public int Progress { get; set; }
         public WorkerLossReason? ExitReason { get; set; }
 

@@ -1,30 +1,15 @@
-using System.Diagnostics;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using SkiJobControl.Core.Models;
 
 namespace SkiJobControl.Core.Repositories;
 
-/// <summary>
-/// JSON-file based repository intended for development and tests. Host and Worker run in separate processes,
-/// so access is serialized with an exclusively opened lock file next to the jobs file. A named mutex is not enough:
-/// containers sharing the jobs file through a volume each have their own mutex namespace.
-/// </summary>
+/// <summary>JSON-file based repository intended for development and tests; see <see cref="JsonFileStore{T}"/> for how processes share it.</summary>
 public class FileJobRepository : IJobRepository
 {
     /// <summary>Environment variable used to share the jobs file path between Host and Worker processes.</summary>
     public const string JobsFileEnvVar = "SKIJOB_JOBS_FILE";
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        Converters = { new JsonStringEnumConverter() }
-    };
-
-    private static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(10);
-
     private readonly string _filePath;
-    private readonly string _lockPath;
+    private readonly JsonFileStore<Job> _store;
     private readonly TimeProvider _time;
 
     public FileJobRepository(string? filePath = null, TimeProvider? timeProvider = null, bool seedSampleJobs = true)
@@ -35,99 +20,32 @@ public class FileJobRepository : IJobRepository
             ? filePath
             : Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, filePath));
 
-        _lockPath = _filePath + ".lock";
-
-        // Lets several processes share a file in a folder that does not exist yet (e.g. start_system.bat's shared\).
-        if (Path.GetDirectoryName(_filePath) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
-
-        EnsureFileExists(seedSampleJobs);
+        _store = new JsonFileStore<Job>(_filePath, () => seedSampleJobs ? SampleJobs(NowUtc) : []);
     }
 
     public string FilePath => _filePath;
 
     private DateTime NowUtc => _time.GetUtcNow().UtcDateTime;
 
-    private T WithLock<T>(Func<T> action)
-    {
-        using (AcquireLock()) return action();
-    }
+    private static List<Job> SampleJobs(DateTime now) =>
+    [
+        new() { JobId = "JOB_001", JobType = "sync", Payload = "{\"data\":\"user_records\"}", UpdateTimeUtc = now },
+        new() { JobId = "JOB_002", JobType = "report", Payload = "{\"data\":\"monthly_sales\"}", UpdateTimeUtc = now },
+        new() { JobId = "JOB_003", JobType = "cleanup", Payload = "{\"data\":\"temp_files\"}", UpdateTimeUtc = now },
+        new() { JobId = "JOB_004", JobType = "email", Payload = "{\"data\":\"welcome_sequence\"}", UpdateTimeUtc = now },
+        new() { JobId = "JOB_005", JobType = "backup", Payload = "{\"data\":\"db_logs\"}", UpdateTimeUtc = now }
+    ];
 
-    /// <summary>
-    /// Opens the lock file exclusively; closing it, or the death of the process, releases the lock.
-    /// The file is never deleted: on Linux another process could then lock the deleted file while a third locks a new one.
-    /// </summary>
-    private FileStream AcquireLock()
-    {
-        var waited = Stopwatch.StartNew();
-        while (true)
-        {
-            try
-            {
-                return new FileStream(_lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-            }
-            catch (IOException ex)
-            {
-                // Normally a sharing violation; the inner exception tells when it was something else.
-                if (waited.Elapsed > LockTimeout) throw new TimeoutException($"Timed out waiting for lock on {_filePath}", ex);
-            }
-            Thread.Sleep(Random.Shared.Next(1, 15));
-        }
-    }
+    private Task<T> RunLocked<T>(Func<List<Job>, (T result, bool dirty)> body) => _store.RunAsync(body);
 
-    private void EnsureFileExists(bool seed)
-    {
-        WithLock(() =>
-        {
-            if (File.Exists(_filePath)) return true;
-            var now = NowUtc;
-            var initialJobs = seed
-                ? new List<Job>
-                {
-                    new() { JobId = "JOB_001", JobType = "sync", Payload = "{\"data\":\"user_records\"}", UpdateTimeUtc = now },
-                    new() { JobId = "JOB_002", JobType = "report", Payload = "{\"data\":\"monthly_sales\"}", UpdateTimeUtc = now },
-                    new() { JobId = "JOB_003", JobType = "cleanup", Payload = "{\"data\":\"temp_files\"}", UpdateTimeUtc = now },
-                    new() { JobId = "JOB_004", JobType = "email", Payload = "{\"data\":\"welcome_sequence\"}", UpdateTimeUtc = now },
-                    new() { JobId = "JOB_005", JobType = "backup", Payload = "{\"data\":\"db_logs\"}", UpdateTimeUtc = now }
-                }
-                : new List<Job>();
-            SaveJobs(initialJobs);
-            return true;
-        });
-    }
-
-    // Must be called while holding the lock
-    private List<Job> ReadJobs()
-    {
-        var json = File.ReadAllText(_filePath);
-        return JsonSerializer.Deserialize<List<Job>>(json, JsonOptions) ?? new List<Job>();
-    }
-
-    // Must be called while holding the lock. Write to temp file then replace to avoid torn files.
-    private void SaveJobs(List<Job> jobs)
-    {
-        var tmp = _filePath + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(jobs, JsonOptions));
-        File.Move(tmp, _filePath, overwrite: true);
-    }
-
-    private Task<T> RunLocked<T>(Func<List<Job>, (T result, bool dirty)> body)
-    {
-        return Task.FromResult(WithLock(() =>
-        {
-            var jobs = ReadJobs();
-            var (result, dirty) = body(jobs);
-            if (dirty) SaveJobs(jobs);
-            return result;
-        }));
-    }
-
-    public Task<Job?> DequeueJobAsync(string workerId, TimeSpan leaseDuration, CancellationToken ct = default)
+    public Task<Job?> DequeueJobAsync(string workerId, TimeSpan leaseDuration, IReadOnlyCollection<string>? jobTypes = null, CancellationToken ct = default)
     {
         return RunLocked<Job?>(jobs =>
         {
             var now = NowUtc;
             var job = jobs
-                .Where(j => j.Status == JobStatus.Pending && j.IsDue(now))
+                .Where(j => j.Status == JobStatus.Pending && j.IsDue(now) && j.WaitingFor.Count == 0
+                            && (jobTypes is not { Count: > 0 } || jobTypes.Contains(j.JobType, StringComparer.OrdinalIgnoreCase)))
                 .OrderByDescending(j => j.Priority)
                 .ThenBy(j => j.UpdateTimeUtc)
                 .FirstOrDefault();
@@ -138,6 +56,7 @@ public class FileJobRepository : IJobRepository
             job.ExecutionId = Job.NewExecutionId();
             job.LeaseExpireUtc = now + leaseDuration;
             job.UpdateTimeUtc = now;
+            job.Executions = [.. job.Executions ?? [], new JobExecution { ExecutionId = job.ExecutionId, WorkerId = workerId, StartedUtc = now }];
             return (job, true);
         });
     }
@@ -156,12 +75,27 @@ public class FileJobRepository : IJobRepository
     private static Job? FindOwned(List<Job> jobs, string jobId, string executionId) =>
         jobs.FirstOrDefault(j => j.JobId == jobId && j.IsOwnedBy(executionId));
 
+    // Before the job is changed, as that clears ExecutionId.
+    private static void FinishExecution(Job job, ExecutionOutcome outcome, string? error, DateTime now)
+    {
+        if (job.Executions?.FirstOrDefault(e => e.ExecutionId == job.ExecutionId) is not { } execution) return;
+        execution.FinishedUtc = now;
+        execution.Outcome = outcome;
+        execution.Error = JobRetryPolicy.TruncateError(error);
+    }
+
     public Task<bool> CompleteJobAsync(string jobId, string executionId, CancellationToken ct = default)
     {
         return RunLocked(jobs =>
         {
             var job = FindOwned(jobs, jobId, executionId);
             if (job is null) return (false, false);
+            FinishExecution(job, ExecutionOutcome.Succeeded, null, NowUtc);
+            foreach (var next in jobs.Where(j => j.WaitingFor.Contains(jobId)))
+            {
+                next.WaitingFor = next.WaitingFor.Where(id => id != jobId).ToList();
+                if (next.Status == JobStatus.Pending) next.UpdateTimeUtc = NowUtc; // it has been waiting for a worker only from now on
+            }
             job.Status = JobStatus.Succeeded;
             job.ExecutionId = null;
             job.LeaseExpireUtc = null;
@@ -177,6 +111,7 @@ public class FileJobRepository : IJobRepository
         {
             var job = FindOwned(jobs, jobId, executionId);
             if (job is null) return (null, false);
+            FinishExecution(job, ExecutionOutcome.Failed, error, NowUtc);
             return (JobRetryPolicy.ApplyFailure(job, error, NowUtc), true);
         });
     }
@@ -187,6 +122,7 @@ public class FileJobRepository : IJobRepository
         {
             var job = FindOwned(jobs, jobId, executionId);
             if (job is null) return (false, false);
+            FinishExecution(job, ExecutionOutcome.Terminated, error, NowUtc);
             job.Status = JobStatus.Failed;
             job.ExecutionId = null;
             job.LeaseExpireUtc = null;
@@ -202,6 +138,7 @@ public class FileJobRepository : IJobRepository
         {
             var job = FindOwned(jobs, jobId, executionId);
             if (job is null) return (false, false);
+            FinishExecution(job, ExecutionOutcome.Released, null, NowUtc);
             job.Status = JobStatus.Pending;
             job.WorkerId = null;
             job.ExecutionId = null;
@@ -219,6 +156,7 @@ public class FileJobRepository : IJobRepository
             int count = 0;
             foreach (var job in jobs.Where(j => j.IsLeaseExpired(now)))
             {
+                FinishExecution(job, ExecutionOutcome.LeaseExpired, null, now);
                 JobRetryPolicy.ApplyFailure(job, "Lease expired", now);
                 count++;
             }
@@ -243,9 +181,26 @@ public class FileJobRepository : IJobRepository
         });
     }
 
+    public Task<bool> CancelPendingJobAsync(string jobId, string reason, CancellationToken ct = default)
+    {
+        return RunLocked(jobs =>
+        {
+            if (jobs.FirstOrDefault(j => j.JobId == jobId) is not { Status: JobStatus.Pending } job) return (false, false);
+            job.Status = JobStatus.Failed;
+            job.LastError = JobRetryPolicy.TruncateError(reason);
+            job.UpdateTimeUtc = NowUtc;
+            return (true, true);
+        });
+    }
+
     public Task<Job?> GetJobByIdAsync(string jobId, CancellationToken ct = default)
     {
-        return RunLocked<Job?>(jobs => (jobs.FirstOrDefault(j => j.JobId == jobId), false));
+        return RunLocked<Job?>(jobs =>
+        {
+            var job = jobs.FirstOrDefault(j => j.JobId == jobId);
+            if (job is not null) job.Executions ??= [];
+            return (job, false);
+        });
     }
 
     public Task EnqueueJobAsync(Job job, CancellationToken ct = default)
@@ -254,6 +209,12 @@ public class FileJobRepository : IJobRepository
         return RunLocked(jobs =>
         {
             if (jobs.Any(j => j.JobId == job.JobId)) throw new InvalidOperationException($"Job {job.JobId} already exists");
+            foreach (var id in job.WaitingFor)
+            {
+                if (jobs.All(j => j.JobId != id)) throw new UnknownDependencyException(id);
+            }
+            job.WaitingFor = job.WaitingFor.Distinct().Where(id => jobs.First(j => j.JobId == id).Status != JobStatus.Succeeded).ToList();
+            job.Executions = null;
             job.Status = JobStatus.Pending;
             job.WorkerId = null;
             job.ExecutionId = null;
@@ -268,18 +229,28 @@ public class FileJobRepository : IJobRepository
     {
         return RunLocked(jobs =>
         {
-            var old = jobs.Where(j => j.Status is JobStatus.Succeeded or JobStatus.Failed && j.UpdateTimeUtc < finishedBeforeUtc).Take(limit).ToHashSet();
+            var needed = jobs.SelectMany(j => j.WaitingFor).ToHashSet();
+            var old = jobs.Where(j => j.Status.IsTerminal() && j.UpdateTimeUtc < finishedBeforeUtc && !needed.Contains(j.JobId)).Take(limit).ToHashSet();
             return (jobs.RemoveAll(old.Contains), old.Count > 0);
         });
     }
 
-    public Task<IReadOnlyList<Job>> ListJobsAsync(JobStatus? status = null, int take = 100, CancellationToken ct = default)
+    public Task<IReadOnlyList<Job>> ListJobsAsync(JobStatus? status = null, int take = 100, bool includePayload = true, CancellationToken ct = default)
     {
-        return RunLocked<IReadOnlyList<Job>>(jobs => (jobs
-            .Where(j => status is null || j.Status == status)
-            .OrderByDescending(j => j.UpdateTimeUtc)
-            .Take(Math.Clamp(take, 1, 1000))
-            .ToList(), false));
+        return RunLocked<IReadOnlyList<Job>>(jobs =>
+        {
+            var page = jobs
+                .Where(j => status is null || j.Status == status)
+                .OrderByDescending(j => j.UpdateTimeUtc)
+                .Take(Math.Clamp(take, 1, 1000))
+                .ToList();
+            foreach (var job in page) // read from the file just now and not saved again
+            {
+                job.Executions = null;
+                if (!includePayload) job.Payload = "";
+            }
+            return (page, false);
+        });
     }
 
     public Task<QueueStats> GetQueueStatsAsync(CancellationToken ct = default)
@@ -296,7 +267,7 @@ public class FileJobRepository : IJobRepository
         return RunLocked(jobs =>
         {
             var now = DateTime.UtcNow;
-            var due = jobs.Where(j => j.Status == JobStatus.Pending && j.IsDue(now)).ToList();
+            var due = jobs.Where(j => j.Status == JobStatus.Pending && j.IsDue(now) && j.WaitingFor.Count == 0).ToList();
             // Due since it was enqueued (or last changed) or since its scheduled time, whichever came later.
             var oldestWait = due.Count == 0 ? TimeSpan.Zero
                 : due.Max(j => now - (j.ScheduledAtUtc > j.UpdateTimeUtc ? j.ScheduledAtUtc.Value : j.UpdateTimeUtc));

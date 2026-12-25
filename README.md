@@ -42,14 +42,17 @@ Host 每 10 秒輸出一行 `HealthCheck`：
 * `WorkerPool` / `ActiveWorkers`：Worker 池大小 / 忙碌中的 Worker 數
 
 ## 主要特性
+* Web UI 任務列表：篩選、查詢、錯誤內容、執行歷史、重試、取消
+* 每個任務可自訂逾時、相依其他任務；節點可限定執行的任務類型；週期排程（cron，含時區）
 * 任務租約 / 續租 / 過期回收、指數退避重試、優先序與排程時間
 * Worker 逾時偵測、合作式取消、崩潰自動補足
 * 節點 Pause / Resume / Drain / Scale、Worker Terminate
 * API Key 保護 REST、SignalR、gRPC，可依 `Viewer` / `Operator` / `Host` 角色分開發放；可選 TLS；生產環境強制 Key
 * 安全強化：嚴格 CSP 與安全標頭、`/api` 限流、輸入驗證 + ProblemDetails、稽核日誌、請求大小限制
 * `/health`、Console 與 Host 的 `/metrics`（Prometheus，含佇列深度與任務執行時間）、OpenTelemetry Meter、結構化日誌、Host 每 10 秒 `HealthCheck` 日誌
-* 自動清理：成功與失敗的任務預設保留 30 天（`Console:JobRetentionDays`，0 為永久保留）
-* Web UI 系統事件 Log（SignalR `AppendSystemLog`）與批次產生模擬 Job
+* 自動清理：成功與失敗的任務及系統事件預設保留 30 天（`Console:JobRetentionDays`，0 為永久保留）
+* Console 一主一備（[HAProxy 範例](docs/config/haproxy.sample.cfg)）
+* Web UI 系統事件 Log（SignalR `AppendSystemLog`，保存於儲存體）與批次產生模擬 Job
 * File（開發）與 Oracle（`SKIP LOCKED`）Repository
 * GitHub Actions CI（Windows + Ubuntu 建置與測試、弱點掃描、Docker）＋ Dependabot
 

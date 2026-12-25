@@ -32,7 +32,15 @@
         <input id="jobPayload" type="text" placeholder='Payload JSON, 例: {"durationMs":3000}' value='{"durationMs":5000,"steps":5}' />
         <input id="jobPriority" type="number" placeholder="優先權" value="0" />
         <button class="ok" id="enqueueBtn">Enqueue</button>
-        <span id="enqueueMsg" class="node-sub"></span>
+        <span id="enqueueMsg" class="node-sub" role="status"></span>
+        <details>
+            <summary>進階設定</summary>
+            <div class="fields">
+                <label>逾時秒數 <input id="jobTimeout" type="number" min="1" max="86400" placeholder="用 Host 設定" /></label>
+                <label>最早執行時間 <input id="jobScheduledAt" type="datetime-local" /></label>
+                <label>等這些 Job 成功後才執行 <input id="jobDependsOn" type="text" placeholder="JobId，以逗號分隔" /></label>
+            </div>
+        </details>
     </div>
 
     <div id="mock">
@@ -43,6 +51,59 @@
     </div>
 
     <div id="nodes" class="node-grid"></div>
+
+    <section class="panel" aria-labelledby="jobs-title">
+        <div class="panel-head">
+            <h2 id="jobs-title">任務</h2>
+            <label>狀態
+                <select id="jobFilter">
+                    <option value="">全部</option>
+                    <option value="Pending">等待中</option>
+                    <option value="Processing">執行中</option>
+                    <option value="Succeeded">成功</option>
+                    <option value="Failed">失敗</option>
+                </select>
+            </label>
+            <form id="jobSearch">
+                <label>JobId <input id="jobSearchId" type="text" maxlength="128" /></label>
+                <button class="ghost">查詢</button>
+                <button class="ghost" type="button" id="jobSearchClear" hidden>清除查詢</button>
+            </form>
+        </div>
+        <div class="table-wrap">
+            <table>
+                <thead><tr><th>JobId</th><th>類型</th><th>狀態</th><th>重試</th><th>更新時間</th><th>說明</th><th></th></tr></thead>
+                <tbody id="jobs"></tbody>
+            </table>
+        </div>
+        <div id="jobsNote" class="node-sub" role="status"></div>
+    </section>
+
+    <section class="panel" aria-labelledby="schedules-title">
+        <div class="panel-head"><h2 id="schedules-title">週期排程</h2></div>
+        <div class="table-wrap">
+            <table>
+                <thead><tr><th>名稱</th><th>Cron</th><th>時區</th><th>類型</th><th>下次執行</th><th>上次的 Job</th><th></th></tr></thead>
+                <tbody id="schedules"></tbody>
+            </table>
+        </div>
+        <details id="scheduleEditor">
+            <summary>新增或修改排程</summary>
+            <form id="scheduleForm" class="fields">
+                <label>名稱 <input name="scheduleId" type="text" maxlength="100" required /></label>
+                <label>Cron（分 時 日 月 週） <input name="cron" type="text" maxlength="100" placeholder="30 2 * * MON-FRI" required /></label>
+                <label>時區 <input name="timeZone" type="text" maxlength="64" required /></label>
+                <label>JobType <input name="jobType" type="text" maxlength="64" required /></label>
+                <label>Payload JSON <input name="payload" type="text" value="{}" /></label>
+                <label>優先權 <input name="priority" type="number" min="-1000" max="1000" value="0" /></label>
+                <label>重試次數 <input name="maxRetries" type="number" min="0" max="20" value="3" /></label>
+                <label>逾時秒數 <input name="timeoutSeconds" type="number" min="1" max="86400" placeholder="用 Host 設定" /></label>
+                <label class="check"><input name="enabled" type="checkbox" checked /> 啟用</label>
+                <button class="ok">儲存排程</button>
+                <span id="scheduleMsg" class="node-sub" role="status"></span>
+            </form>
+        </details>
+    </section>
 
     <section class="log-panel">
         <div class="log-title">系統事件 Log</div>

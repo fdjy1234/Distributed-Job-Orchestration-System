@@ -2,6 +2,7 @@ using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Options;
 using OpenTelemetry.Metrics;
@@ -80,19 +81,25 @@ builder.Services.AddHttpContextAccessor();
 
 // ---- Job store (same configuration shape as the Host) ----
 var repoOptions = builder.Configuration.GetSection(JobRepositoryOptions.SectionName).Get<JobRepositoryOptions>() ?? new JobRepositoryOptions();
-builder.Services.AddSingleton(JobRepositoryFactory.Create(repoOptions));
+var jobRepository = JobRepositoryFactory.Create(repoOptions);
+builder.Services.AddSingleton(jobRepository);
+builder.Services.AddSingleton(JobRepositoryFactory.CreateSchedules(repoOptions, jobRepository));
+builder.Services.AddSingleton(JobRepositoryFactory.CreateEvents(repoOptions, jobRepository));
 
 // ---- Application services ----
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<NodeSessionManager>();
 builder.Services.AddSingleton<INodeStatusBroadcaster, SignalRNodeStatusBroadcaster>();
 builder.Services.AddSingleton<ISystemEventLog, SignalRSystemEventLog>();
+builder.Services.AddSingleton<SystemEventWriter>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<SystemEventWriter>());
 builder.Services.AddSingleton<WorkerStateTracker>();
 builder.Services.AddSingleton<ConsoleMetrics>();
 builder.Services.AddSingleton<AuditLogger>();
 builder.Services.AddHostedService<StaleSessionSweeper>();
 builder.Services.AddHostedService<QueueDepthSampler>();
 builder.Services.AddHostedService<JobCleanup>();
+builder.Services.AddHostedService<JobScheduler>();
 builder.Services.AddSingleton<QueueStatsCache>();
 
 builder.Services.AddGrpc(o =>
@@ -139,6 +146,20 @@ if (SecurityStartupValidator.Validate(securityOptions, app.Environment.IsDevelop
 if (!securityOptions.IsEnabled)
 {
     app.Logger.LogWarning("Neither Security:ApiKey nor Security:Keys is configured. REST, SignalR and gRPC endpoints accept anonymous access. Do not run like this in production.");
+}
+
+if (consoleOptions.TrustedProxies.Count > 0)
+{
+    var forwarded = new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedFor };
+    forwarded.KnownProxies.Clear();
+    forwarded.KnownIPNetworks.Clear();
+    foreach (var proxy in consoleOptions.TrustedProxies)
+    {
+        if (System.Net.IPAddress.TryParse(proxy, out var address)) forwarded.KnownProxies.Add(address);
+        else if (System.Net.IPNetwork.TryParse(proxy, out var network)) forwarded.KnownIPNetworks.Add(network);
+        else throw new InvalidOperationException($"Console:TrustedProxies: '{proxy}' is neither an IP address nor a network such as 10.0.0.0/24.");
+    }
+    app.UseForwardedHeaders(forwarded); // before anything that looks at the client's address
 }
 
 app.UseExceptionHandler();

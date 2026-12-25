@@ -14,7 +14,8 @@ public sealed record WorkerSnapshot(
     string? CurrentExecutionId,
     string Status,
     DateTime? JobStartedUtc,
-    int Progress)
+    int Progress,
+    TimeSpan? JobTimeout = null)
 {
     public bool IsBusy => Status is WorkerProcessManager.StatusRunning or WorkerProcessManager.StatusAssigned;
 }
@@ -34,7 +35,8 @@ public interface IWorkerPool
     /// <summary>Atomically reserves an idle worker so the same worker cannot be handed two jobs. Returns the pid, or null.</summary>
     int? TryReserveIdleWorker();
 
-    bool AssignJob(int pid, string jobId, string executionId);
+    /// <param name="timeout">The job's own timeout; null uses the one given to <see cref="KillTimedOutWorkers"/>.</param>
+    bool AssignJob(int pid, string jobId, string executionId, TimeSpan? timeout);
 
     void ReleaseReservation(int pid);
 
@@ -42,7 +44,7 @@ public interface IWorkerPool
     bool KillWorker(int pid, string? jobId, WorkerLossReason reason);
 
     /// <summary>
-    /// Kills workers whose current job has been running longer than <paramref name="timeout"/> and returns them.
+    /// Kills workers whose current job has been running longer than its own timeout, or else <paramref name="timeout"/>, and returns them.
     /// Also kills workers that never became ready.
     /// </summary>
     IReadOnlyList<WorkerSnapshot> KillTimedOutWorkers(TimeSpan timeout);
