@@ -5,6 +5,7 @@ using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Options;
 using SkiJobControl.Console.Options;
+using SkiJobControl.Console.Services;
 
 namespace SkiJobControl.Console.Auth;
 
@@ -31,15 +32,18 @@ public sealed class ApiKeyAuthenticationOptions : AuthenticationSchemeOptions;
 public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAuthenticationOptions>
 {
     private readonly SecurityOptions _security;
+    private readonly AuditLogger _audit;
 
     public ApiKeyAuthenticationHandler(
         IOptionsMonitor<ApiKeyAuthenticationOptions> options,
         ILoggerFactory logger,
         UrlEncoder encoder,
-        IOptions<SecurityOptions> security)
+        IOptions<SecurityOptions> security,
+        AuditLogger audit)
         : base(options, logger, encoder)
     {
         _security = security.Value;
+        _audit = audit;
     }
 
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
@@ -75,6 +79,13 @@ public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAu
     /// </summary>
     private static bool AllowsQueryToken(HttpRequest request) =>
         request.Path.StartsWithSegments(ApiKeyDefaults.HubPathPrefix, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A valid key without the needed role.</summary>
+    protected override Task HandleForbiddenAsync(AuthenticationProperties properties)
+    {
+        _audit.Record("access.denied", Request.Path.ToUriComponent(), "forbidden", Request.Method);
+        return base.HandleForbiddenAsync(properties);
+    }
 
     private AuthenticationTicket CreateTicket(ApiKeyIdentity caller)
     {

@@ -7,6 +7,7 @@ using Grpc.Net.Client;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Routing;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using SkiJobControl.Console.Auth;
@@ -140,7 +141,7 @@ public class RoleTests : IClassFixture<RolesConsoleApiFactory>
         Assert.All(actions, m => Assert.Contains(m.GetCustomAttributes<AuthorizeAttribute>(), a => a.Policy == Policies.Operate));
     }
 
-    private static ApiKeyEntry Entry(string name = "alice", string key = "0123456789abcdef", ApiKeyRole? role = ApiKeyRole.Viewer) =>
+    private static ApiKeyEntry Entry(string name = "alice", string key = "0123456789abcdef", string? role = "Viewer") =>
         new() { Name = name, Key = key, Role = role };
 
     public static TheoryData<string, ApiKeyEntry[]> BadKeys => new()
@@ -149,7 +150,8 @@ public class RoleTests : IClassFixture<RolesConsoleApiFactory>
         { "Name", [Entry(name: "a\nb")] },
         { "Key", [Entry(key: " ")] },
         { "Role", [Entry(role: null)] },
-        { "Role", [Entry(role: (ApiKeyRole)9)] },
+        { "Role", [Entry(role: "Operater")] },
+        { "Role", [Entry(role: "1")] },
         { "Name", [Entry(), Entry(name: "ALICE", key: "another-key-01234")] },
         { "Name", [Entry(name: "operator")] },                    // the audit name of the shared key
         { "Key", [Entry(), Entry(name: "bob")] },
@@ -164,6 +166,38 @@ public class RoleTests : IClassFixture<RolesConsoleApiFactory>
 
         Assert.Contains($":{field}", problem);
         Assert.All(keys.Where(k => k.Key.Trim().Length > 0), k => Assert.DoesNotContain(k.Key, problem));
+    }
+
+    /// <summary>The configuration binder silently drops list entries it cannot convert, which could even turn authentication off.</summary>
+    [Fact]
+    public void MistypedRole_InTheConfiguration_IsReported()
+    {
+        var security = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Keys:0:Name"] = "alice", ["Keys:0:Key"] = "0123456789abcdef", ["Keys:0:Role"] = "Operater", ["AllowAnonymous"] = "true"
+        }).Build().Get<SecurityOptions>()!;
+
+        Assert.True(security.IsEnabled);
+        Assert.Contains(":Role", SecurityStartupValidator.Validate(security, isDevelopment: false));
+    }
+
+    [Theory]
+    [InlineData("小王", true)]
+    [InlineData("José", true)]
+    [InlineData("alice@example.com", true)]
+    [InlineData("team:ops-1", true)]
+    [InlineData("a b", false)]
+    [InlineData("a=b", false)]
+    [InlineData("小王\n", false)]
+    public void StartupValidator_AcceptsNamesInAnyLanguage_ThatCannotForgeAuditFields(string name, bool ok) =>
+        Assert.Equal(ok, SecurityStartupValidator.Validate(new SecurityOptions { Keys = [Entry(name: name)] }, isDevelopment: false) is null);
+
+    [Fact]
+    public async Task Audit_RecordsRefusedRequests()
+    {
+        await Client(RolesConsoleApiFactory.Viewer).PostAsync("/api/control/nodes/refused-node/pause", null);
+        var line = Assert.Single(_factory.Audit.Lines, l => l.Contains("refused-node"));
+        Assert.Contains("access.denied target=/api/control/nodes/refused-node/pause outcome=forbidden user=wall-display ", line);
     }
 
     [Theory]
