@@ -75,4 +75,22 @@ codes=$(docker compose ps -aq host | xargs docker inspect -f '{{.State.ExitCode}
 [ "$codes" = 0 ] || fail "Hosts should exit with 0, got: $codes"
 echo "ok: Hosts exited cleanly"
 
+# The commands of docs/SKERPAPI-Backup-and-Restore.md, section 7
+backup=$(mktemp)
+docker compose stop >/dev/null 2>&1
+docker compose run --rm -T --no-deps --entrypoint tar console -C /data -czf - . > "$backup"
+docker compose start console >/dev/null 2>&1
+wait_for 60 "the Console is back after the backup" job_is DEPLOY_1 Succeeded
+enqueue AFTER_BACKUP 500
+docker compose stop >/dev/null 2>&1
+docker compose run --rm -T --no-deps --entrypoint sh console -c 'rm -f /data/* && tar -C /data -xzf -' < "$backup"
+rm -f "$backup"
+docker compose start console >/dev/null 2>&1
+wait_for 60 "a job of the backup is there after restoring it" job_is DEPLOY_1 Succeeded
+expect_code 404 "$SKIJOB_OPERATOR_KEY" /api/jobs/AFTER_BACKUP "a job queued after the backup is not"
+docker compose start host >/dev/null 2>&1
+wait_for 30 "both Hosts are back" nodes_connected 2
+enqueue DEPLOY_3 500
+wait_for 30 "jobs run on the restored data" job_is DEPLOY_3 Succeeded
+
 echo "PASSED"

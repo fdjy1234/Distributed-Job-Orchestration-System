@@ -107,6 +107,9 @@ jobs:
           --logger trx --results-directory TestResults
           -- RunConfiguration.TreatNoTestsAsError=true
 
+      - name: Back up and restore
+        run: tests/backup-test.sh "${{ job.services.oracle.id }}" ci-only-password
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v7

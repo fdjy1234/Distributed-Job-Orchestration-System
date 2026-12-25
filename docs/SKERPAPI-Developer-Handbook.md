@@ -182,7 +182,7 @@ await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
 CI（`.github/workflows/ci.yml`）在每次 push 到 `master` / `main` 與每個 PR 執行：
 * Windows 與 Ubuntu 各跑一次 Release `-warnaserror` 建置與測試，上傳測試結果（`test-results-<os>`）。
 * Ubuntu 上執行 `dotnet list package --vulnerable --include-transitive`，有弱點即失敗。
-* `Oracle tests`：以 `gvenzl/oracle-free` 容器執行 `docs/sql/jobs_oracle.sql`，再執行所有 `Oracle*` 測試；其他工作未設定 `SKIJOB_TEST_ORACLE`，會略過這些測試。
+* `Oracle tests`：以 `gvenzl/oracle-free` 容器執行 `docs/sql/jobs_oracle.sql`，再執行所有 `Oracle*` 測試；其他工作未設定 `SKIJOB_TEST_ORACLE`，會略過這些測試。之後執行 `tests/backup-test.sh`，實際備份並還原一次。
 * Ubuntu 上執行 1 分鐘的 `LoadTest soak`，確認每個任務都剛好執行一次。
 * 建置與測試通過後，執行 `tests/deployment-test.sh`：建置 Docker image、啟動整套 `docker-compose.yml`（1 個 Console、2 個 Host），確認連線與權限、任務執行、Console 重啟後恢復，以及 Host 停止前會完成執行中的任務。
 
