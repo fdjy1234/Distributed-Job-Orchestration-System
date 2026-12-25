@@ -32,7 +32,9 @@ api() { curl -fsS -m 10 -H "X-Api-Key: $KEY" "$URL$1" "${@:2}"; }
 is() { local got; got=$(api "$1" 2>/dev/null | jq -r "$2" | tr -d '\r'); [ "${got%%+*}" = "$3" ]; }
 
 case $ARCHIVE in
-  *.zip) unzip -q "$ARCHIVE" -d "$work"; exe=.exe ;;
+  *.zip) # as in the Explorer; Git Bash has no unzip
+    powershell -NoProfile -Command "\$ProgressPreference = 'SilentlyContinue'; Expand-Archive -Path '$(cygpath -w "$ARCHIVE")' -DestinationPath '$(cygpath -w "$work")'"
+    exe=.exe ;;
   *) tar -C "$work" -xzf "$ARCHIVE"; exe= ;;
 esac
 cd "$work"/skijobcontrol-*
