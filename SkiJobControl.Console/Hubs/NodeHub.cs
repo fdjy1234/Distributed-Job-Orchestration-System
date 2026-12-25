@@ -1,9 +1,10 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
+using SkiJobControl.Console.Auth;
 
 namespace SkiJobControl.Console.Hubs;
 
-[Authorize]
+[Authorize(Policies.View)]
 public class NodeHub : Hub
 {
     public const string AllNodesGroup = "nodes:all";

@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using SkiJobControl.Console.Auth;
 using SkiJobControl.Console.Services;
 using SkiJobControl.Core.Models;
 using SkiJobControl.Core.Repositories;
@@ -9,7 +10,7 @@ using SkiJobControl.Core.Repositories;
 namespace SkiJobControl.Console.Controllers;
 
 [ApiController]
-[Authorize]
+[Authorize(Policies.View)]
 [Route("api/jobs")]
 public class JobsController : ControllerBase
 {
@@ -48,6 +49,7 @@ public class JobsController : ControllerBase
 
     /// <summary>Enqueue a new job.</summary>
     [HttpPost]
+    [Authorize(Policies.Operate)]
     public async Task<ActionResult<Job>> Enqueue([FromBody] EnqueueJobRequest request, CancellationToken ct)
     {
         var job = new Job
@@ -76,6 +78,7 @@ public class JobsController : ControllerBase
 
     /// <summary>Enqueue a batch of simulated jobs, for demos and load testing.</summary>
     [HttpPost("mock")]
+    [Authorize(Policies.Operate)]
     public async Task<ActionResult<MockJobsResult>> EnqueueMock([FromBody] MockJobsRequest request, CancellationToken ct)
     {
         var prefix = string.IsNullOrWhiteSpace(request.Prefix) ? "SIM" : request.Prefix.Trim().ToUpperInvariant();
@@ -110,6 +113,7 @@ public class JobsController : ControllerBase
 
     /// <summary>Re-queue a failed job with a fresh retry budget.</summary>
     [HttpPost("{jobId}/retry")]
+    [Authorize(Policies.Operate)]
     public async Task<IActionResult> Retry(string jobId, CancellationToken ct)
     {
         if (!Identifiers.IsValid(jobId)) return NotFound();

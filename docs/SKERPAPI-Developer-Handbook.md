@@ -29,11 +29,12 @@ dotnet test SkiJobControl.Tests
 | `Console` | `CommandTimeoutSeconds` | 5 | 遠端指令等待 Host 回報結果的秒數，逾時回 202（未確認） |
 | `Console` | `QueueMetricsIntervalSeconds` | 15 | 為 `/metrics` 讀取佇列深度的間隔秒數；抓取 `/metrics` 本身不會查詢 Repository |
 | `Console` | `JobRetentionDays` | 30 | 成功或失敗的任務在最後更新後保留的天數，逾期**永久刪除**；0 為永久保留。Console 啟動時與之後每小時清理一次。任務刪除後，相同的 JobId 可再次使用 |
-| `Security` | `ApiKey` | — | 非 Development 環境必填且 ≥ 16 字元，否則啟動失敗 |
+| `Security` | `ApiKey` | — | 共用 Key，擁有所有角色。非 Development 環境必須設定此項或 `Keys`，且 Key ≥ 16 字元，否則啟動失敗 |
+| `Security` | `Keys` | 空 | 每人／每個工具一把 Key：`Name`（寫入稽核日誌）、`Key`、`Role`（`Viewer` / `Operator` / `Host`）。環境變數寫法 `Security__Keys__0__Name`。名稱或 Key 重複、角色無效時啟動失敗 |
 | `Security` | `AllowAnonymous` | false | 僅在前端代理已驗證時設 true，允許非 Development 無 Key 啟動 |
 | `Security` | `RateLimitPerMinute` | 300 | `/api/*` 每個來源 IP 每分鐘上限（0 = 停用），超過回 429 |
 | `Host` | `ConsoleUrl` | http://localhost:5250 | |
-| `Host` | `ApiKey` | — | 須與 Console 相同 |
+| `Host` | `ApiKey` | — | Console 的共用 Key，或 `Security:Keys` 中角色為 `Host` 的 Key |
 | `Host` | `WorkerPath`, `WorkerArguments` | SkiJobControl.Worker.exe | 可為 `dotnet` + `path/to/Worker.dll`；相對路徑先以目前目錄解析，再以程式目錄解析。`appsettings.json` 預設為 `..\SkiJobControl.Worker\bin\Debug\net11.0\SkiJobControl.Worker.exe`（從 Host 專案目錄 `dotnet run`） |
 | `Host` | `MinPoolSize` | 2 | 可由 Console `scale` 動態調整 |
 | `Host` | `NodeId` | 機器名+亂數 | 建議固定；限英數與 `_ . : -`，≤128 字元 |
@@ -159,6 +160,7 @@ await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
 | `SystemEventLogTests` | 節點連線/斷線事件、Worker 狀態變化只寫一次、模擬任務與指令事件 |
 | `StaleNodeEventLogTests` / `WorkerStateTrackerTests` | 逾時節點寫入警告並清除 Worker 狀態；狀態去重與依節點清除 |
 | `SecurityTests` / `RateLimitTests` | 安全標頭與 CSP、query token 僅限 `/hubs`、輸入驗證 400、Retry 409/204、非法 NodeId、啟動安全檢查、429 限流 |
+| `RoleTests` | 各角色可用的 REST / SignalR / gRPC、稽核名稱、`Security:Keys` 檢查、所有非 GET 動作都要求 `Operate` |
 
 新功能請先寫失敗測試；時間相關邏輯一律注入 `TimeProvider` 並以 `FakeTimeProvider` 測試。
 
@@ -180,8 +182,9 @@ Dependabot 每週更新 NuGet / Actions / Docker。
 
 ## 6. FAQ
 * **401 Unauthorized**：REST 帶 `X-Api-Key`（query `access_token` 只在 `/hubs/*` 有效），SignalR 用 `accessTokenFactory`，Host 設 `Host:ApiKey`。
+* **403 Forbidden／gRPC `PermissionDenied`**：Key 有效，但角色不符。新增任務與控制節點需要 `Operator`，Host 連線需要 `Host`。
 * **429 Too Many Requests**：超過 `Security:RateLimitPerMinute`。
-* **啟動即失敗 `Security:ApiKey must ...`**：非 Development 環境需設定 ≥16 字元 Key。
+* **啟動即失敗 `Security:ApiKey ...` / `Security:Keys...`**：非 Development 環境需設定 ≥16 字元 Key；訊息會指出有問題的項目。
 * **gRPC `Unauthenticated`**：Host 與 Console 的 Key 不一致。
 * **節點顯示後消失**：Host 超過 `StaleNodeTimeoutSeconds` 未回報，檢查網路或 `StatusIntervalMs`。
 * **任務一直回到 Pending**：Worker 當機或超時，查看 `LastError` 與 `RetryCount`；達 `MaxRetries` 後轉 Failed，可用 `/api/jobs/{id}/retry`（原子操作，重設 RetryCount；非 Failed 回 409）。

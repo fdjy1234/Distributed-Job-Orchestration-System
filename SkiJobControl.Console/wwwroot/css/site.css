@@ -55,3 +55,6 @@ input[type=text], input[type=password], input[type=number] { padding: 5px 8px; b
 .log-level-info { color: #86efac; }
 .log-level-warn { color: #fcd34d; }
 .log-level-error { color: #fca5a5; }
+
+/* Signed in with a Viewer key */
+.read-only #enqueue, .read-only #mock, .read-only .node-actions, .read-only [data-action] { display: none; }

@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
+using SkiJobControl.Console.Auth;
 using SkiJobControl.Console.Options;
 using SkiJobControl.Console.Services;
 using SkiJobControl.Console.Telemetry;
@@ -10,7 +11,7 @@ using SkiJobControl.Protos;
 namespace SkiJobControl.Console.Controllers;
 
 [ApiController]
-[Authorize]
+[Authorize(Policies.View)]
 [Route("api/control")]
 public class ControlController : ControllerBase
 {
@@ -40,6 +41,7 @@ public class ControlController : ControllerBase
         => _sessionManager.TryGetNode(nodeId, out var info) ? Ok(info) : NotFound();
 
     [HttpPost("terminate")]
+    [Authorize(Policies.Operate)]
     public Task<IActionResult> TerminateWorker([FromBody] TerminateRequest request, CancellationToken ct)
     {
         if (request.JobId is { Length: > 0 } && !Identifiers.IsValid(request.JobId))
@@ -54,21 +56,25 @@ public class ControlController : ControllerBase
 
     /// <summary>Stop the node from taking new jobs; running jobs continue.</summary>
     [HttpPost("nodes/{nodeId}/pause")]
+    [Authorize(Policies.Operate)]
     public Task<IActionResult> Pause(string nodeId, CancellationToken ct)
         => SendAsync(nodeId, new ControlCommand { PauseNode = new PauseNodeRequest() }, ct);
 
     /// <summary>Clear pause/drain flags.</summary>
     [HttpPost("nodes/{nodeId}/resume")]
+    [Authorize(Policies.Operate)]
     public Task<IActionResult> Resume(string nodeId, CancellationToken ct)
         => SendAsync(nodeId, new ControlCommand { ResumeNode = new ResumeNodeRequest() }, ct);
 
     /// <summary>Finish running jobs, take no new ones (e.g. before maintenance).</summary>
     [HttpPost("nodes/{nodeId}/drain")]
+    [Authorize(Policies.Operate)]
     public Task<IActionResult> Drain(string nodeId, CancellationToken ct)
         => SendAsync(nodeId, new ControlCommand { DrainNode = new DrainNodeRequest() }, ct);
 
     /// <summary>Change the worker pool size of a node.</summary>
     [HttpPost("nodes/{nodeId}/scale")]
+    [Authorize(Policies.Operate)]
     public Task<IActionResult> Scale(string nodeId, [FromBody] ScaleRequest request, CancellationToken ct)
     {
         if (request.PoolSize is < 1 or > 256)

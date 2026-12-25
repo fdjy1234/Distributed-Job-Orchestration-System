@@ -27,7 +27,7 @@ public static class ApiKeyDefaults
 
 public sealed class ApiKeyAuthenticationOptions : AuthenticationSchemeOptions;
 
-/// <summary>Authenticates REST and SignalR requests with a shared API key.</summary>
+/// <summary>Authenticates REST and SignalR requests with an API key.</summary>
 public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAuthenticationOptions>
 {
     private readonly SecurityOptions _security;
@@ -46,7 +46,7 @@ public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAu
     {
         if (!_security.IsEnabled)
         {
-            return Task.FromResult(AuthenticateResult.Success(CreateTicket("anonymous-dev")));
+            return Task.FromResult(AuthenticateResult.Success(CreateTicket(ApiKeyIdentity.Anonymous)));
         }
 
         string? presented = Request.Headers[ApiKeyDefaults.HeaderName].FirstOrDefault();
@@ -60,9 +60,9 @@ public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAu
 
         if (presented is null) return Task.FromResult(AuthenticateResult.NoResult());
 
-        if (ApiKeyDefaults.Matches(presented, _security.ApiKey!))
+        if (ApiKeyIdentity.Find(_security, presented) is { } identity)
         {
-            return Task.FromResult(AuthenticateResult.Success(CreateTicket("operator")));
+            return Task.FromResult(AuthenticateResult.Success(CreateTicket(identity)));
         }
 
         Logger.LogWarning("Invalid API key from {RemoteIp} for {Path}", Context.Connection.RemoteIpAddress, Request.Path);
@@ -76,9 +76,9 @@ public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAu
     private static bool AllowsQueryToken(HttpRequest request) =>
         request.Path.StartsWithSegments(ApiKeyDefaults.HubPathPrefix, StringComparison.OrdinalIgnoreCase);
 
-    private AuthenticationTicket CreateTicket(string name)
+    private AuthenticationTicket CreateTicket(ApiKeyIdentity caller)
     {
-        var identity = new ClaimsIdentity([new Claim(ClaimTypes.Name, name)], Scheme.Name);
-        return new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name);
+        var claims = caller.Roles.Select(r => new Claim(ClaimTypes.Role, r.ToString())).Prepend(new Claim(ClaimTypes.Name, caller.Name));
+        return new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims, Scheme.Name)), Scheme.Name);
     }
 }

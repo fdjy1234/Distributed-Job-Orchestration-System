@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using SkiJobControl.Console.Auth;
 
 namespace SkiJobControl.Console.Options;
 
@@ -47,15 +48,22 @@ public sealed class SecurityOptions
 
     /// <summary>
     /// Shared secret required on REST (<c>X-Api-Key</c>), SignalR (<c>access_token</c>) and gRPC (<c>x-api-key</c>).
-    /// When empty, authentication is disabled (development only; a warning is logged).
+    /// Grants every role; prefer <see cref="Keys"/> where people and Hosts should not share one secret.
+    /// When this and <see cref="Keys"/> are empty, authentication is disabled (development only; a warning is logged).
     /// </summary>
     public string? ApiKey { get; set; }
 
-    public bool IsEnabled => !string.IsNullOrWhiteSpace(ApiKey);
+    /// <summary>Audit name of whoever uses <see cref="ApiKey"/>.</summary>
+    public const string SharedKeyName = "operator";
+
+    /// <summary>One key per person, tool or group of Hosts, each limited to a role.</summary>
+    public List<ApiKeyEntry> Keys { get; set; } = [];
+
+    public bool IsEnabled => !string.IsNullOrWhiteSpace(ApiKey) || Keys.Count > 0;
 
     /// <summary>
     /// Outside the Development environment the Console refuses to start without <see cref="ApiKey"/>
-    /// unless this is explicitly set (e.g. behind an authenticating reverse proxy).
+    /// (or <see cref="Keys"/>) unless this is explicitly set (e.g. behind an authenticating reverse proxy).
     /// </summary>
     public bool AllowAnonymous { get; set; }
 
@@ -65,4 +73,15 @@ public sealed class SecurityOptions
 
     /// <summary>Minimum key length enforced when a key is configured.</summary>
     public const int MinApiKeyLength = 16;
+}
+
+/// <summary>An entry of <c>Security:Keys</c>. Checked at startup by <see cref="SecurityStartupValidator"/>.</summary>
+public sealed class ApiKeyEntry
+{
+    /// <summary>Recorded in the audit log for everything done with this key.</summary>
+    public string Name { get; set; } = "";
+
+    public string Key { get; set; } = "";
+
+    public ApiKeyRole? Role { get; set; }
 }

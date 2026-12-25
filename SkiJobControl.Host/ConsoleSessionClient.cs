@@ -105,6 +105,11 @@ public sealed class ConsoleSessionClient
                 Stamp(ref _lastErrorTicks);
                 _logger.LogError("Console rejected our API key (Unauthenticated). Check Host:ApiKey.");
             }
+            catch (RpcException ex) when (ex.StatusCode == StatusCode.PermissionDenied)
+            {
+                Stamp(ref _lastErrorTicks);
+                _logger.LogError("Console refused our API key: it does not have the Host role. Check Host:ApiKey.");
+            }
             catch (Exception ex)
             {
                 Stamp(ref _lastErrorTicks);
