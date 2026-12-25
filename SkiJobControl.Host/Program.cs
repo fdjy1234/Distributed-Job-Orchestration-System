@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using OpenTelemetry.Metrics;
 using SkiJobControl.Core.Repositories;
 using SkiJobControl.Host;
 using SkiJobControl.Host.Grpc;
@@ -33,6 +34,18 @@ builder.Services.AddSingleton(sp =>
 });
 builder.Services.AddSingleton<IWorkerPool>(sp => sp.GetRequiredService<WorkerProcessManager>());
 builder.Services.AddSingleton<HostMetrics>();
+var hostOptions = builder.Configuration.GetSection(SkiHostOptions.SectionName).Get<SkiHostOptions>() ?? new SkiHostOptions();
+if (hostOptions.MetricsPort > 0)
+{
+    builder.Services.AddOpenTelemetry().WithMetrics(metrics => metrics
+        .AddMeter(HostMetrics.MeterName)
+        .AddPrometheusHttpListener(o => o.ConfigureHttpListener = (_, listener) =>
+        {
+            // Set here because the exporter's own Host option does not accept "+".
+            listener.Prefixes.Clear();
+            listener.Prefixes.Add($"http://{hostOptions.MetricsHost}:{hostOptions.MetricsPort}/");
+        }));
+}
 builder.Services.AddSingleton<JobDispatcher>();
 builder.Services.AddSingleton<JobMaintenance>();
 builder.Services.AddSingleton<ConsoleSessionClient>();

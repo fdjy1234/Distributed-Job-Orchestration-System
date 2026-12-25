@@ -5,7 +5,9 @@
     "CertificatePath": null,
     "CertificatePassword": null,
     "StaleNodeTimeoutSeconds": 15,
-    "CommandTimeoutSeconds": 5
+    "CommandTimeoutSeconds": 5,
+    "QueueMetricsIntervalSeconds": 15,
+    "JobRetentionDays": 30
   },
   "Security": {
     "ApiKey": "change-me-to-a-long-random-secret",

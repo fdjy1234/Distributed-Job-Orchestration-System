@@ -220,6 +220,15 @@ public class OracleJobRepository : IJobRepository
         }
     }
 
+    public async Task<int> DeleteFinishedJobsAsync(DateTime finishedBeforeUtc, int limit, CancellationToken ct = default)
+    {
+        using var connection = await OpenAsync(ct);
+        return await connection.ExecuteAsync(new CommandDefinition(
+            "DELETE FROM jobs WHERE status IN (:succeeded, :failed) AND update_time < :finishedBefore AND ROWNUM <= :maxRows",
+            new { succeeded = (int)JobStatus.Succeeded, failed = (int)JobStatus.Failed, finishedBefore = finishedBeforeUtc, maxRows = limit },
+            cancellationToken: ct));
+    }
+
     public async Task<IReadOnlyList<Job>> ListJobsAsync(JobStatus? status = null, int take = 100, CancellationToken ct = default)
     {
         using var connection = await OpenAsync(ct);
@@ -244,6 +253,22 @@ public class OracleJobRepository : IJobRepository
             map.GetValueOrDefault(JobStatus.Processing),
             map.GetValueOrDefault(JobStatus.Succeeded),
             map.GetValueOrDefault(JobStatus.Failed));
+    }
+
+    public async Task<QueueDepth> GetQueueDepthAsync(CancellationToken ct = default)
+    {
+        // The due time is computed in the database, whose clock also decides what DequeueJobAsync takes.
+        const string sql = @"
+            SELECT COUNT(CASE WHEN status = :pending AND due_at <= now_utc THEN 1 END),
+                   COUNT(CASE WHEN status = :pending AND due_at > now_utc THEN 1 END),
+                   COUNT(CASE WHEN status = :processing THEN 1 END),
+                   ROUND(NVL(MAX(CASE WHEN status = :pending AND due_at <= now_utc THEN (CAST(now_utc AS DATE) - CAST(due_at AS DATE)) * 86400 END), 0))
+            FROM (SELECT status, GREATEST(update_time, NVL(scheduled_at, update_time)) AS due_at, SYS_EXTRACT_UTC(SYSTIMESTAMP) AS now_utc
+                  FROM jobs WHERE status IN (:pending, :processing))";
+        using var connection = await OpenAsync(ct);
+        var (due, scheduled, processing, oldestWaitSeconds) = await connection.QuerySingleAsync<(int, int, int, double)>(new CommandDefinition(
+            sql, new { pending = (int)JobStatus.Pending, processing = (int)JobStatus.Processing }, cancellationToken: ct));
+        return new QueueDepth(due, scheduled, processing, TimeSpan.FromSeconds(oldestWaitSeconds));
     }
 
     private const string UpdateFromJobSql = @"

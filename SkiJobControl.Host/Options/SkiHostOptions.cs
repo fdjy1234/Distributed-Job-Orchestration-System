@@ -51,6 +51,14 @@ public sealed class SkiHostOptions : IValidatableObject
     [Range(500, 60000)]
     public int StatusIntervalMs { get; set; } = 2000;
 
+    /// <summary>Port that serves <c>/metrics</c> in Prometheus format; 0 turns it off. Hosts on one machine need different ports.</summary>
+    [Range(0, 65535)]
+    public int MetricsPort { get; set; }
+
+    /// <summary>Host name to serve metrics on; <c>+</c> means every network interface.</summary>
+    [Required]
+    public string MetricsHost { get; set; } = "localhost";
+
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
         // Room for one failed renewal; otherwise a healthy job can lose its lease and run twice.

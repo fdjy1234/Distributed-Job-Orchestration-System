@@ -264,6 +264,15 @@ public class FileJobRepository : IJobRepository
         });
     }
 
+    public Task<int> DeleteFinishedJobsAsync(DateTime finishedBeforeUtc, int limit, CancellationToken ct = default)
+    {
+        return RunLocked(jobs =>
+        {
+            var old = jobs.Where(j => j.Status is JobStatus.Succeeded or JobStatus.Failed && j.UpdateTimeUtc < finishedBeforeUtc).Take(limit).ToHashSet();
+            return (jobs.RemoveAll(old.Contains), old.Count > 0);
+        });
+    }
+
     public Task<IReadOnlyList<Job>> ListJobsAsync(JobStatus? status = null, int take = 100, CancellationToken ct = default)
     {
         return RunLocked<IReadOnlyList<Job>>(jobs => (jobs
@@ -280,5 +289,22 @@ public class FileJobRepository : IJobRepository
             jobs.Count(j => j.Status == JobStatus.Processing),
             jobs.Count(j => j.Status == JobStatus.Succeeded),
             jobs.Count(j => j.Status == JobStatus.Failed)), false));
+    }
+
+    public Task<QueueDepth> GetQueueDepthAsync(CancellationToken ct = default)
+    {
+        return RunLocked(jobs =>
+        {
+            var now = DateTime.UtcNow;
+            var due = jobs.Where(j => j.Status == JobStatus.Pending && j.IsDue(now)).ToList();
+            // Due since it was enqueued (or last changed) or since its scheduled time, whichever came later.
+            var oldestWait = due.Count == 0 ? TimeSpan.Zero
+                : due.Max(j => now - (j.ScheduledAtUtc > j.UpdateTimeUtc ? j.ScheduledAtUtc.Value : j.UpdateTimeUtc));
+            return (new QueueDepth(
+                due.Count,
+                jobs.Count(j => j.Status == JobStatus.Pending) - due.Count,
+                jobs.Count(j => j.Status == JobStatus.Processing),
+                oldestWait < TimeSpan.Zero ? TimeSpan.Zero : oldestWait), false);
+        });
     }
 }

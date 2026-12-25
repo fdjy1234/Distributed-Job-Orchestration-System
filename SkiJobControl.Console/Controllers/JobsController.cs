@@ -14,21 +14,23 @@ namespace SkiJobControl.Console.Controllers;
 public class JobsController : ControllerBase
 {
     private readonly IJobRepository _repository;
+    private readonly QueueStatsCache _stats;
     private readonly AuditLogger _audit;
     private readonly ISystemEventLog _events;
     private readonly TimeProvider _time;
 
-    public JobsController(IJobRepository repository, AuditLogger audit, ISystemEventLog events, TimeProvider time)
+    public JobsController(IJobRepository repository, QueueStatsCache stats, AuditLogger audit, ISystemEventLog events, TimeProvider time)
     {
         _repository = repository;
+        _stats = stats;
         _audit = audit;
         _events = events;
         _time = time;
     }
 
-    /// <summary>Queue depth per status.</summary>
+    /// <summary>Number of jobs per status, up to a few seconds old.</summary>
     [HttpGet("stats")]
-    public async Task<ActionResult<QueueStats>> GetStats(CancellationToken ct) => Ok(await _repository.GetQueueStatsAsync(ct));
+    public async Task<ActionResult<QueueStats>> GetStats(CancellationToken ct) => Ok(await _stats.GetAsync(ct));
 
     [HttpGet]
     public async Task<ActionResult<IReadOnlyList<Job>>> List(
@@ -66,6 +68,7 @@ public class JobsController : ControllerBase
             _audit.Record("job.enqueue", job.JobId, "conflict");
             return Problem(statusCode: StatusCodes.Status409Conflict, title: "Job already exists", detail: $"Job {job.JobId} already exists.");
         }
+        _stats.Invalidate();
         _audit.Record("job.enqueue", job.JobId, "accepted", $"type={job.JobType} priority={job.Priority}");
         await _events.WriteAsync(SystemEventLevel.Info, $"Job queued: {job.JobId} (type={job.JobType})", ct);
         return CreatedAtAction(nameof(Get), new { jobId = job.JobId }, job);
@@ -99,6 +102,7 @@ public class JobsController : ControllerBase
             }
         }
 
+        _stats.Invalidate();
         _audit.Record("job.enqueue_mock", prefix, "accepted", $"count={jobIds.Count} type={jobType}");
         await _events.WriteAsync(SystemEventLevel.Info, $"Mock jobs queued: {jobIds.Count} (prefix={prefix}, type={jobType})", ct);
         return Ok(new MockJobsResult(jobIds.Count, prefix, jobType, jobIds));
@@ -111,6 +115,7 @@ public class JobsController : ControllerBase
         if (!Identifiers.IsValid(jobId)) return NotFound();
         if (await _repository.RequeueFailedJobAsync(jobId, ct))
         {
+            _stats.Invalidate();
             _audit.Record("job.retry", jobId, "accepted");
             return NoContent();
         }

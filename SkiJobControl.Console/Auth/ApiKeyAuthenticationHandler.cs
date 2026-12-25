@@ -50,10 +50,11 @@ public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAu
         }
 
         string? presented = Request.Headers[ApiKeyDefaults.HeaderName].FirstOrDefault();
-        if (presented is null && Request.Headers.Authorization.FirstOrDefault() is { } auth
-            && auth.StartsWith("ApiKey ", StringComparison.OrdinalIgnoreCase))
+        if (presented is null && Request.Headers.Authorization.FirstOrDefault() is { } auth)
         {
-            presented = auth["ApiKey ".Length..].Trim();
+            // Bearer is what the SignalR JavaScript client sends when it negotiates a connection.
+            var scheme = new[] { "ApiKey ", "Bearer " }.FirstOrDefault(s => auth.StartsWith(s, StringComparison.OrdinalIgnoreCase));
+            if (scheme is not null) presented = auth[scheme.Length..].Trim();
         }
         presented ??= AllowsQueryToken(Request) ? Request.Query[ApiKeyDefaults.QueryName].FirstOrDefault() : null;
 

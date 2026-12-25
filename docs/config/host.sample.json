@@ -12,7 +12,9 @@
     "ReclaimIntervalSeconds": 30,
     "ShutdownDrainSeconds": 30,
     "PollIntervalMs": 3000,
-    "StatusIntervalMs": 2000
+    "StatusIntervalMs": 2000,
+    "MetricsPort": 0,
+    "MetricsHost": "localhost"
   },
   "Repository": {
     "Provider": "File",

@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Diagnostics.Metrics;
 using Grpc.Net.Client;
 using Microsoft.Extensions.Logging.Abstractions;
 using SkiJobControl.Core.Models;
@@ -20,24 +21,29 @@ public sealed class HostShutdownTests : IDisposable
     [Fact]
     public async Task Stop_LetsTheRunningJobFinish_AndTakesNoNewOne()
     {
-        await StopWhileRunningAsync(drainSeconds: 30, durationMs: 1500);
+        var durations = await StopWhileRunningAsync(drainSeconds: 30, durationMs: 1500);
 
         Assert.Equal(JobStatus.Succeeded, (await _repo.GetJobByIdAsync("RUNNING"))!.Status);
         Assert.Equal(JobStatus.Pending, (await _repo.GetJobByIdAsync("WAITING"))!.Status);
+        var (seconds, result) = Assert.Single(durations);
+        Assert.Equal("success", result);
+        Assert.InRange(seconds, 1.4, 20);
     }
 
     [Fact]
     public async Task Stop_ReturnsAJobThatOutlastsTheDrain_WithoutUsingARetry()
     {
-        await StopWhileRunningAsync(drainSeconds: 0, durationMs: 60_000);
+        var durations = await StopWhileRunningAsync(drainSeconds: 0, durationMs: 60_000);
 
         var job = (await _repo.GetJobByIdAsync("RUNNING"))!;
         Assert.Equal((JobStatus.Pending, 0), (job.Status, job.RetryCount));
         Assert.Null(job.ExecutionId);
         Assert.True(job.IsDue(DateTime.UtcNow));
+        Assert.Equal("released", Assert.Single(durations).Result);
     }
 
-    private async Task StopWhileRunningAsync(int drainSeconds, int durationMs)
+    /// <returns>What was recorded as <c>skijob.job.duration</c>.</returns>
+    private async Task<List<(double Seconds, string? Result)>> StopWhileRunningAsync(int drainSeconds, int durationMs)
     {
         await _repo.EnqueueJobAsync(new Job { JobId = "RUNNING", JobType = "sync", MaxRetries = 0, Priority = 1, Payload = $"{{\"durationMs\":{durationMs},\"steps\":5}}" });
 
@@ -50,6 +56,10 @@ public sealed class HostShutdownTests : IDisposable
             new WorkerLaunchOptions("dotnet", $"\"{Path.Combine(AppContext.BaseDirectory, "SkiJobControl.Worker.dll")}\"", env),
             1, NullLogger<WorkerProcessManager>.Instance);
         using var metrics = new HostMetrics(pool);
+        var durations = new List<(double, string?)>();
+        using var listener = new MeterListener();
+        listener.SetMeasurementEventCallback<double>((_, value, tags, _) => { lock (durations) durations.Add((value, tags[0].Value?.ToString())); });
+        listener.EnableMeasurementEvents(metrics.JobDurationSeconds);
         using var channel = GrpcChannel.ForAddress("http://127.0.0.1:9");
         var state = new NodeControlState();
         var identity = new NodeIdentity(options);
@@ -65,6 +75,7 @@ public sealed class HostShutdownTests : IDisposable
 
         await host.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20));
         pool.Dispose();
+        return durations;
     }
 
     [Theory]
