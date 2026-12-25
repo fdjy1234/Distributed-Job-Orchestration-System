@@ -30,6 +30,7 @@ GRANT READ, WRITE ON DIRECTORY skijob_backup TO skijob;
 expdp skijob@//dbhost:1521/SERVICE SCHEMAS=skijob DIRECTORY=skijob_backup DUMPFILE=skijob_20260101.dmp LOGFILE=skijob_20260101.log FLASHBACK_TIME=SYSTIMESTAMP
 ```
 
+* 備份的時間點只精確到約 3 秒：開始備份前幾秒內才寫入的資料可能不在備份裡，但各資料表之間仍然一致。
 * 檔名加上日期；同名檔案已存在時會失敗，不會覆蓋。
 * 結束代碼 0 才算成功（5 表示有錯誤，請看 log）。自動排程時，失敗必須通知負責人。
 * 自動排程不要把密碼寫在命令列，請使用 Oracle Wallet（`expdp /@別名`）。

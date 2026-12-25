@@ -42,10 +42,11 @@ dotnet test SkiJobControl.Tests
 | `Host` | `JobTypes` | 空 | 此節點只執行這些任務類型（不分大小寫），空為全部。環境變數寫法 `Host__JobTypes__0` |
 | `Host` | `JobTimeoutSeconds` | 300 | 超時殺 Worker 並重排；任務自己的 `timeoutSeconds` 優先。每 `LeaseRenewIntervalSeconds` 檢查一次，實際終止時間可能晚這麼久 |
 | `Host` | `LeaseSeconds` / `LeaseRenewIntervalSeconds` / `ReclaimIntervalSeconds` | 60 / 20 / 30 | 租約機制；續租間隔不得超過租約的一半，否則啟動失敗 |
-| `Host` | `ShutdownDrainSeconds` | 30 | 停機時等待執行中任務完成的秒數；逾時的任務會歸還佇列且不扣重試。Docker `stop_grace_period`、systemd `TimeoutStopSec`、Kubernetes `terminationGracePeriodSeconds` 至少要比此值多 15 秒，否則會被強制關閉 |
+| `Host` | `ShutdownDrainSeconds` | 30 | 停機時等待執行中任務完成的秒數；逾時的任務會歸還佇列且不扣重試。Docker `stop_grace_period`、systemd `TimeoutStopSec`、Kubernetes `terminationGracePeriodSeconds` 至少要比此值多 15 秒，否則會被強制關閉；啟用 `MetricsPort` 時再加上 `MetricsFinalScrapeSeconds` |
 | `Host` | `PollIntervalMs` / `StatusIntervalMs` | 3000 / 2000 | 沒有任務可做時多久查詢一次佇列；Worker 完成任務後會立即取下一個，不受此限 |
 | `Host` | `MetricsPort` | 0 | 提供 Prometheus `/metrics` 的埠，0 為關閉；同一台機器的多個 Host 須使用不同的埠。無法監聽時 Host 啟動失敗 |
-| `Host` | `MetricsHost` | localhost | 監聽的主機名稱，`+` 為所有網路介面。端點不需驗證，請以防火牆限制來源。Windows 上非系統管理員使用 `+` 時，須先執行 `netsh http add urlacl url=http://+:9464/ user=<執行帳號>` |
+| `Host` | `MetricsHost` | localhost | 監聽的位址或主機名稱，`+` 為所有網路介面；Windows 上也不需要系統管理員權限。端點不需驗證，請以防火牆限制來源 |
+| `Host` | `MetricsFinalScrapeSeconds` | 20 | 停機時，若上次抓取後還有新的計數，最多等待這麼多秒讓 Prometheus 再抓一次；必須大於 Prometheus 的 `scrape_interval`。沒有新的計數，或從未被抓取時不等待；0 為停用 |
 | `Repository` | `Provider` | File | `File` 或 `Oracle` |
 | `Repository` | `JobsFilePath` | jobs_mock.json | File provider；相對路徑以各程式的執行檔目錄為基準，資料夾不存在會自動建立。**Console 與 Host 必須指向同一個檔案**，否則 UI 新增的任務不會被 Host 取走 |
 | `Repository` | `ConnectionString` | — | Oracle provider |
@@ -117,7 +118,7 @@ docker compose up --scale host=3
 | `SkiJobControl.Core` | `Models/`(Job, JobStatus)、`Repositories/`(IJobRepository, File/Oracle, JobRetryPolicy, JobRepositoryFactory)、`Protocol/WorkerProtocol` |
 | `SkiJobControl.Protos` | `Protos/job_control.proto` |
 | `SkiJobControl.Worker` | `WorkerLoop`、`Handlers/`(IJobHandler, JobHandlerRegistry, SimulatedWorkHandler, NoopHandler) |
-| `SkiJobControl.Host` | `HostService`、`ConsoleSessionClient`、`JobDispatcher`、`JobMaintenance`、`WorkerProcessManager`、`IWorkerPool`、`NodeControlState`、`HostMetrics`、`Options/`、`Grpc/ApiKeyInterceptor` |
+| `SkiJobControl.Host` | `HostService`、`ConsoleSessionClient`、`JobDispatcher`、`JobMaintenance`、`WorkerProcessManager`、`IWorkerPool`、`NodeControlState`、`HostMetrics`、`MetricsServer`、`Options/`、`Grpc/ApiKeyInterceptor` |
 | `SkiJobControl.Console` | `Program`、`Auth/`、`Controllers/`、`Hubs/`、`Services/`、`Telemetry/`、`Options/`、`wwwroot/index.html` |
 | `SkiJobControl.LoadTest` | 壓力與長時間測試工具，不隨系統部署 |
 | `SkiJobControl.Tests` | xUnit + Moq + FakeTimeProvider + WebApplicationFactory |
@@ -171,6 +172,7 @@ await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
 | `ConsoleApiTests` | `WebApplicationFactory`：API Key 401/204、`/health`、Jobs API、`/api/jobs/mock`（批次入列、400 驗證、401）、gRPC OpenSession + REST 指令端到端、gRPC 未授權 |
 | `CommandResultTests` | 遠端指令的 200 / 409 / 202 回應、遲到的回報、實際 Host 用戶端的回報 |
 | `ConsoleQueueMetricsTests` / `HostMetricsEndpointTests` | Console 的佇列指標（抓取時不查 Repository、讀取失敗時不回報舊值）；真實 Host 行程的 `/metrics` 與任務執行時間 |
+| `MetricsServerTests` | 停機時等待最後一次抓取，以及不需等待的情況 |
 | `JobCleanupTests` / `QueueStatsCacheTests` | 逾期任務的分批刪除、停用與失敗重試；統計查詢的共用、更新與失敗處理 |
 | `SystemEventLogTests` | 節點連線/斷線事件、Worker 狀態變化只寫一次、模擬任務與指令事件 |
 | `StaleNodeEventLogTests` / `WorkerStateTrackerTests` | 逾時節點寫入警告並清除 Worker 狀態；狀態去重與依節點清除 |

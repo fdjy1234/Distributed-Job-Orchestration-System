@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Options;
-using OpenTelemetry.Metrics;
 using SkiJobControl.Core;
 using SkiJobControl.Core.Repositories;
 using SkiJobControl.Host;
@@ -14,9 +13,9 @@ builder.Services.AddOptions<SkiHostOptions>()
     .ValidateDataAnnotations()
     .ValidateOnStart();
 
-// Leave room after the drain for workers to hand back their jobs.
+// Leave room after the drain for workers to hand back their jobs, and for a last scrape of the metrics.
 builder.Services.AddOptions<HostOptions>().Configure<IOptions<SkiHostOptions>>(
-    (host, ski) => host.ShutdownTimeout = ski.Value.ShutdownDrain + TimeSpan.FromSeconds(15));
+    (host, ski) => host.ShutdownTimeout = ski.Value.ShutdownDrain + TimeSpan.FromSeconds(15 + ski.Value.MetricsFinalScrapeSeconds));
 
 var repoOptions = builder.Configuration.GetSection(JobRepositoryOptions.SectionName).Get<JobRepositoryOptions>() ?? new JobRepositoryOptions();
 var jobRepository = JobRepositoryFactory.Create(repoOptions);
@@ -38,14 +37,8 @@ builder.Services.AddSingleton<HostMetrics>();
 var hostOptions = builder.Configuration.GetSection(SkiHostOptions.SectionName).Get<SkiHostOptions>() ?? new SkiHostOptions();
 if (hostOptions.MetricsPort > 0)
 {
-    builder.Services.AddOpenTelemetry().WithMetrics(metrics => metrics
-        .AddMeter(HostMetrics.MeterName)
-        .AddPrometheusHttpListener(o => o.ConfigureHttpListener = (_, listener) =>
-        {
-            // Set here because the exporter's own Host option does not accept "+".
-            listener.Prefixes.Clear();
-            listener.Prefixes.Add($"http://{hostOptions.MetricsHost}:{hostOptions.MetricsPort}/");
-        }));
+    // Before HostService, so that it starts first and stops last.
+    builder.Services.AddHostedService<MetricsServer>();
 }
 builder.Services.AddSingleton<JobDispatcher>();
 builder.Services.AddSingleton<JobMaintenance>();
@@ -84,3 +77,6 @@ static string ResolveWorkerPath(string workerPath)
     return File.Exists(fromCwd) ? fromCwd : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, workerPath));
 }
 
+
+// Otherwise the ASP.NET Core SDK makes it public, and the tests could not tell it from the Program of the Console.
+internal partial class Program;

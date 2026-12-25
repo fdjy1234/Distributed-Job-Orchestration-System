@@ -15,7 +15,8 @@
     "PollIntervalMs": 3000,
     "StatusIntervalMs": 2000,
     "MetricsPort": 0,
-    "MetricsHost": "localhost"
+    "MetricsHost": "localhost",
+    "MetricsFinalScrapeSeconds": 20
   },
   "Repository": {
     "Provider": "File",
