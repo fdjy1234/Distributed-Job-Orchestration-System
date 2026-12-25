@@ -88,7 +88,7 @@ public sealed class CommandResultTests : IClassFixture<EventLogConsoleFactory>
         var options = Microsoft.Extensions.Options.Options.Create(new SkiHostOptions { NodeId = "ack-real", ApiKey = ConsoleApiFactory.ApiKey, StatusIntervalMs = 60_000 });
         using var metrics = new HostMetrics(pool.Object);
         using var channel = GrpcChannel.ForAddress(_factory.Server.BaseAddress, new GrpcChannelOptions { HttpHandler = _factory.Server.CreateHandler() });
-        var client = new JobControlService.JobControlServiceClient(channel.Intercept(new ApiKeyInterceptor(ConsoleApiFactory.ApiKey)));
+        var client = new JobControlService.JobControlServiceClient(channel.Intercept(new ApiKeyInterceptor(() => ConsoleApiFactory.ApiKey)));
         var session = new ConsoleSessionClient(client, pool.Object, state, new NodeIdentity(options), options, metrics, NullLogger<ConsoleSessionClient>.Instance);
         using var stop = new CancellationTokenSource();
         var run = session.RunAsync(stop.Token);

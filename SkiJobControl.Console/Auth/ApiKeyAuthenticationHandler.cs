@@ -4,7 +4,6 @@ using System.Text;
 using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Options;
-using SkiJobControl.Console.Options;
 using SkiJobControl.Console.Services;
 
 namespace SkiJobControl.Console.Auth;
@@ -31,28 +30,23 @@ public sealed class ApiKeyAuthenticationOptions : AuthenticationSchemeOptions;
 /// <summary>Authenticates REST and SignalR requests with an API key.</summary>
 public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAuthenticationOptions>
 {
-    private readonly SecurityOptions _security;
+    private readonly ApiKeys _keys;
     private readonly AuditLogger _audit;
 
     public ApiKeyAuthenticationHandler(
         IOptionsMonitor<ApiKeyAuthenticationOptions> options,
         ILoggerFactory logger,
         UrlEncoder encoder,
-        IOptions<SecurityOptions> security,
+        ApiKeys keys,
         AuditLogger audit)
         : base(options, logger, encoder)
     {
-        _security = security.Value;
+        _keys = keys;
         _audit = audit;
     }
 
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
-        if (!_security.IsEnabled)
-        {
-            return Task.FromResult(AuthenticateResult.Success(CreateTicket(ApiKeyIdentity.Anonymous)));
-        }
-
         string? presented = Request.Headers[ApiKeyDefaults.HeaderName].FirstOrDefault();
         if (presented is null && Request.Headers.Authorization.FirstOrDefault() is { } auth)
         {
@@ -60,14 +54,16 @@ public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAu
             var scheme = new[] { "ApiKey ", "Bearer " }.FirstOrDefault(s => auth.StartsWith(s, StringComparison.OrdinalIgnoreCase));
             if (scheme is not null) presented = auth[scheme.Length..].Trim();
         }
-        presented ??= AllowsQueryToken(Request) ? Request.Query[ApiKeyDefaults.QueryName].FirstOrDefault() : null;
+        presented ??= IsHub(Request) ? Request.Query[ApiKeyDefaults.QueryName].FirstOrDefault() : null;
 
-        if (presented is null) return Task.FromResult(AuthenticateResult.NoResult());
-
-        if (ApiKeyIdentity.Find(_security, presented) is { } identity)
+        if (_keys.Identify(presented) is { } identity)
         {
+            // A hub connection is authenticated once and then stays open; Kestrel keeps the request until it ends.
+            if (IsHub(Request)) Response.RegisterForDispose(_keys.EndWhenRevoked(presented, identity, Context.Abort));
             return Task.FromResult(AuthenticateResult.Success(CreateTicket(identity)));
         }
+
+        if (presented is null) return Task.FromResult(AuthenticateResult.NoResult());
 
         Logger.LogWarning("Invalid API key from {RemoteIp} for {Path}", Context.Connection.RemoteIpAddress, Request.Path);
         return Task.FromResult(AuthenticateResult.Fail("Invalid API key"));
@@ -77,7 +73,7 @@ public sealed class ApiKeyAuthenticationHandler : AuthenticationHandler<ApiKeyAu
     /// Browsers cannot set headers on WebSocket/SSE requests, so SignalR sends the key as <c>access_token</c>.
     /// Only accept it there: query strings end up in proxy and access logs.
     /// </summary>
-    private static bool AllowsQueryToken(HttpRequest request) =>
+    private static bool IsHub(HttpRequest request) =>
         request.Path.StartsWithSegments(ApiKeyDefaults.HubPathPrefix, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>A valid key without the needed role.</summary>

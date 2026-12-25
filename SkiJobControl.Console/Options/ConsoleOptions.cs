@@ -47,7 +47,7 @@ public sealed class ConsoleOptions
     public TimeSpan StaleNodeTimeout => TimeSpan.FromSeconds(StaleNodeTimeoutSeconds);
 }
 
-/// <summary>Bound from the <c>Security</c> configuration section.</summary>
+/// <summary>Bound from the <c>Security</c> configuration section. The keys may change while the Console runs, see <see cref="ApiKeys"/>.</summary>
 public sealed class SecurityOptions
 {
     public const string SectionName = "Security";

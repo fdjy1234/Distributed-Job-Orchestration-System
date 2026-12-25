@@ -49,7 +49,11 @@ builder.Services.AddGrpcClient<JobControlService.JobControlServiceClient>((sp, o
         var opts = sp.GetRequiredService<IOptions<SkiHostOptions>>().Value;
         o.Address = new Uri(opts.ConsoleUrl);
     })
-    .AddInterceptor(sp => new ApiKeyInterceptor(sp.GetRequiredService<IOptions<SkiHostOptions>>().Value.ApiKey))
+    .AddInterceptor(sp =>
+    {
+        var current = sp.GetRequiredService<IOptionsMonitor<SkiHostOptions>>(); // follows changes of appsettings.json
+        return new ApiKeyInterceptor(() => current.CurrentValue.ApiKey);
+    })
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
     {
         // HTTP/2 keep-alive pings detect half-open connections (e.g. network drop) on the long-lived stream.

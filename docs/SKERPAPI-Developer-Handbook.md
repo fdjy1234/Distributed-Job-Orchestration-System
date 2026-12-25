@@ -31,11 +31,11 @@ dotnet test SkiJobControl.Tests
 | `Console` | `JobRetentionDays` | 30 | 成功或失敗的任務（最後更新後）與系統事件保留的天數，逾期**永久刪除**；0 為永久保留。Console 啟動時與之後每小時清理一次。任務刪除後，相同的 JobId 可再次使用 |
 | `Console` | `TrustedProxies` | 空 | 負載平衡器的 IP 或網段（如 `10.0.0.0/24`）；只採信來自這些位址的 `X-Forwarded-For`。有 Console 備援時必須設定（架構說明書 6.1） |
 | `Security` | `ApiKey` | — | 共用 Key，擁有所有角色。非 Development 環境必須設定此項或 `Keys`，且 Key ≥ 16 字元，否則啟動失敗 |
-| `Security` | `Keys` | 空 | 每人／每個工具一把 Key：`Name`（寫入稽核日誌，可用中文，不可含空白）、`Key`、`Role`（`Viewer` / `Operator` / `Host`）。環境變數寫法 `Security__Keys__0__Name`。名稱或 Key 重複、角色無效時啟動失敗 |
+| `Security` | `Keys` | 空 | 每人／每個工具一把 Key：`Name`（寫入稽核日誌，可用中文，不可含空白）、`Key`、`Role`（`Viewer` / `Operator` / `Host`）。環境變數寫法 `Security__Keys__0__Name`。名稱或 Key 重複、角色無效時啟動失敗。寫在設定檔時，修改後立即生效，見 2.6 |
 | `Security` | `AllowAnonymous` | false | 僅在前端代理已驗證時設 true，允許非 Development 無 Key 啟動 |
 | `Security` | `RateLimitPerMinute` | 300 | `/api/*` 每個來源 IP 每分鐘上限（0 = 停用），超過回 429 |
 | `Host` | `ConsoleUrl` | http://localhost:5250 | |
-| `Host` | `ApiKey` | — | Console 的共用 Key，或 `Security:Keys` 中角色為 `Host` 的 Key |
+| `Host` | `ApiKey` | — | Console 的共用 Key，或 `Security:Keys` 中角色為 `Host` 的 Key。寫在設定檔時，修改後從下一次連線開始使用，見 2.6 |
 | `Host` | `WorkerPath`, `WorkerArguments` | SkiJobControl.Worker.exe | 可為 `dotnet` + `path/to/Worker.dll`；相對路徑先以目前目錄解析，再以程式目錄解析。`appsettings.json` 預設為 `..\SkiJobControl.Worker\bin\Debug\net11.0\SkiJobControl.Worker.exe`（從 Host 專案目錄 `dotnet run`） |
 | `Host` | `MinPoolSize` | 2 | 可由 Console `scale` 動態調整 |
 | `Host` | `NodeId` | 機器名+亂數 | 建議固定；限英數與 `_ . : -`，≤128 字元 |
@@ -112,6 +112,19 @@ docker compose up --scale host=3
 
 升級到支援任務逾時、相依、排程與歷史的版本：停止所有 Console 與 Host，執行 `docs/sql/upgrade_add_schedules_dependencies_history.sql`，再啟動新版。新舊版不可同時執行，舊版 Host 會忽略相依而提早執行任務。
 
+### 2.6 更換 API Key
+Key 寫在設定檔（`appsettings.Production.json`）時，存檔後幾秒內生效，不用重新啟動。要更換 Key 而不中斷使用：
+
+1. 在 Console 的 `Security:Keys` **加入**新的項目，`Name` 與 `Key` 都不能和現有的重複（例如 `hosts2`）。
+2. 將使用者或 Host 改用新的 Key。Host 修改自己設定檔的 `Host:ApiKey`；使用者在網頁右上角重新輸入。
+3. **移除**舊的項目。使用舊 Key 的網頁與 Host 會立即斷線，Host 會自動以新的 Key 重新連線，執行中的任務不受影響。
+
+* 每次變更都會寫入 Console 日誌與網頁的系統事件（`API keys changed: ...`，只有名稱，沒有 Key）。看到後才算生效。
+* 設定有錯時（格式錯誤、角色無效、Key 太短，或所有 Key 都被移除），原本的 Key 全部繼續有效，並顯示 `API keys were not changed`。**移除外洩的 Key 之後，務必確認沒有這個訊息。**
+* 有兩台 Console 時（架構說明書 6.1），兩台的設定檔都要修改。
+* 其他設定（包括 `RateLimitPerMinute` 與 `AllowAnonymous`）仍需重新啟動。
+* **環境變數無法在執行中變更**，也會優先於設定檔。使用 `docker-compose.yml` 時，請修改 `.env` 後執行 `docker compose up -d`，它會重新建立設定有變的容器；停止 Host 時會先等執行中的任務完成。
+
 ## 3. 專案結構
 | 專案 | 內容 |
 |---|---|
@@ -177,6 +190,7 @@ await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
 | `SystemEventLogTests` | 節點連線/斷線事件、Worker 狀態變化只寫一次、模擬任務與指令事件 |
 | `StaleNodeEventLogTests` / `WorkerStateTrackerTests` | 逾時節點寫入警告並清除 Worker 狀態；狀態去重與依節點清除 |
 | `SecurityTests` / `RateLimitTests` | 安全標頭與 CSP、query token 僅限 `/hubs`、輸入驗證 400、Retry 409/204、非法 NodeId、啟動安全檢查、429 限流 |
+| `ApiKeyReloadTests` | 執行中修改設定檔：新增與移除 Key、錯誤的內容不生效、既有連線在 Key 移除後中斷 |
 | `RoleTests` | 各角色可用的 REST / SignalR / gRPC、稽核名稱、`Security:Keys` 檢查、所有非 GET 動作都要求 `Operate` |
 
 新功能請先寫失敗測試；時間相關邏輯一律注入 `TimeProvider` 並以 `FakeTimeProvider` 測試。
