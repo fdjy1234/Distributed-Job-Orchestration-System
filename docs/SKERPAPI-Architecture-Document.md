@@ -66,6 +66,9 @@ graph TB
 |---|---|
 | `JobControlServiceImplementation` | gRPC `OpenSession` 雙向流；第一筆狀態綁定 NodeId，之後拒絕變更，記錄 peer 變化；會話被判定逾時或指令寫入失敗後以 `Unavailable` 結束該串流；寫入失敗時由此廣播 `NodeDisconnected`、寫入系統事件 Log 並清除 Worker 狀態（逾時則由 `StaleSessionSweeper` 處理，不重複記錄） |
 | `NodeSessionManager` | 節點會話表（peer、連線/最後回報時間、最新狀態），序列化寫入、過期清理；過期或指令寫入失敗而移除節點時，透過該會話的 `SessionCloser` 記錄原因（`Stale` / `CommandWriteFailed`）並關閉串流 |
+| `QueueDepthSampler` | 每 `Console:QueueMetricsIntervalSeconds` 秒讀取一次佇列深度，供 `/metrics` 回報（見 5） |
+| `JobCleanup` | 啟動時與每小時刪除超過 `Console:JobRetentionDays` 的成功與失敗任務，每批 1000 筆；有刪除時寫入系統事件 Log。Pending 與 Processing 任務不會刪除 |
+| `QueueStatsCache` | `/api/jobs/stats` 與 `/health` 共用的任務統計，最多 3 秒查詢一次；經 Console 新增或重試任務後立即更新 |
 | `StaleSessionSweeper` | 定期移除超過 `Console:StaleNodeTimeoutSeconds` 未回報的節點、關閉其 gRPC 串流，廣播 `NodeDisconnected` 並寫入系統事件 Log；Host 恢復後（例如 VM 暫停結束、長時間 GC）會看到串流中斷，經既有退避流程重新連線並重新註冊，不會在原串流上「復活」 |
 | `WorkerStateTracker` | 記錄每個 Worker 最後回報的狀態，讓系統事件 Log 只寫入變化；節點斷線或逾時時清除 |
 | `INodeStatusBroadcaster` | SignalR 廣播抽象；群組 `nodes:all`、`node:{id}`；事件 `UpdateNodeStatus`、`NodeDisconnected` |
@@ -73,7 +76,7 @@ graph TB
 | `NodeHub` (`/hubs/node`) | `SubscribeToAll` / `SubscribeToNode(id)` 與對應的 Unsubscribe；需 API Key |
 | `ControlController` | `GET /api/control/nodes`, `GET nodes/{id}`, `POST terminate`, `POST nodes/{id}/pause`、`resume`、`drain`、`scale`。指令端點等待 Host 回報：200 已套用、409 Host 拒絕（`detail` 為原因）、202 逾時未確認（可能仍會生效；舊版 Host 不回報，一律為 202）、404 節點未連線 |
 | `JobsController` | `GET /api/jobs/stats`, `GET /api/jobs?status&take`, `GET /api/jobs/{id}`, `POST /api/jobs`, `POST /api/jobs/{id}/retry`, `POST /api/jobs/mock`（批次產生模擬任務：`count` 1–200、`prefix`、`jobType`、`durationMs`；JobId 為 `{PREFIX}_{yyyyMMddHHmmss}_{seq}`） |
-| `Auth/*` | API Key 與角色（`Roles.cs`）：REST `X-Api-Key`、SignalR `Authorization: Bearer` 或 `access_token`（僅 `/hubs/*`）、gRPC metadata `x-api-key`；`SecurityStartupValidator` 於非 Development 強制 Key ≥16 字元 |
+| `Auth/*` | API Key 與角色（`Roles.cs`）：REST `X-Api-Key`、SignalR `access_token`（僅 `/hubs/*`）、gRPC metadata `x-api-key`；`SecurityStartupValidator` 於非 Development 強制 Key ≥16 字元 |
 | `Middleware/SecurityHeadersMiddleware` | CSP、`X-Frame-Options`、`nosniff`、`Referrer-Policy`、COOP、Permissions-Policy |
 | `AuditLogger` | 類別 `SkiJobControl.Audit`（EventId 9000）：記錄任務新增/重試/批次模擬、節點指令的操作者、IP、結果 |
 | `Telemetry/*` | Meter `SkiJobControl.Console`（skijob.console.nodes_connected、workers_active、status_updates、commands_sent，其 `result` 標籤為 applied / rejected / unconfirmed / node_not_found）、`ClusterHealthCheck` |
@@ -89,7 +92,7 @@ graph TB
 | `WorkerProcessManager` (`IWorkerPool`) | 行程池：啟動/補足/縮減、解析 Worker JSON 訊息、`KillWorker`、`KillTimedOutWorkers`、`Scale`；事件 `WorkerLostJob`、`JobCompleted` |
 | `NodeControlState` | Pause / Resume / Drain 旗標 |
 | `HostService` | 組合上述迴圈；以 Channel 佇列處理 Worker 事件（無 fire-and-forget）；每 10 秒輸出 `HealthCheck` 日誌 |
-| `HostMetrics` | Meter `SkiJobControl.Host`（jobs.dispatched/completed/lost、leases.reclaimed、commands.received、job.duration、pool.size/active） |
+| `HostMetrics` | Meter `SkiJobControl.Host`（jobs.dispatched/completed/lost、leases.reclaimed、commands.received、job.duration、pool.size/active），設定 `Host:MetricsPort` 後以 `/metrics` 匯出 |
 
 #### Host 健康檢查遙測 (每 10 秒)
 Host 會固定輸出 `HealthCheck` 日誌（`HostService` 讀取 `ConsoleSessionClient.GetHealth()` 與 Worker 池快照），以便快速判斷節點是否仍與 Console 維持可用的 gRPC session。範例：
@@ -208,6 +211,7 @@ Console 將操作與叢集事件推送到 Web UI 下方的「系統事件 Log」
 | `JobControlServiceImplementation` | `Node connected: {id}` / `Node disconnected: {id}`（gRPC 串流結束時） | info / warn |
 | `JobControlServiceImplementation` | `Node disconnected (command write failed): {id}`（送出指令時寫入串流失敗；節點被移除、串流關閉） | warn |
 | `JobControlServiceImplementation` | `{node} Worker {pid} => {status} (Job: {id})`，僅在狀態或任務變化時寫入（`WorkerStateTracker` 以節點 + PID 去重） | info |
+| `JobCleanup` | `{n} finished job(s) older than {days} days deleted` | info |
 | `StaleSessionSweeper` | `Node timed out (no status for {n}s), removed: {id}`（串流仍開著但停止回報，例如 Host 當機或網路半斷；同時關閉該串流） | warn |
 | `JobControlServiceImplementation` | `Session error on node {id}: ...` | error |
 | `ControlController` | `Command {Type} applied by {node}` / `... rejected by {node}: {原因}` / `... sent to {node}, but not confirmed within {n}s (id {command_id})` / `Command {Type} failed: node {id} not connected` | info / warn / warn / warn |
@@ -239,14 +243,35 @@ Web UI 另會寫入本機事件（SignalR 連線成功/中斷/重連、產生 Jo
 * 供應鏈：CI 執行 `dotnet list package --vulnerable --include-transitive`，Dependabot 每週更新。
 
 ## 5. 可觀測性
-* `GET /health`（匿名）：含 `ClusterHealthCheck`；無節點連線為 Degraded、Repository 無法存取為 Unhealthy，否則 Healthy（回報已連線節點數）。任務統計與 `/api/jobs/stats` 共用快取，最多 5 秒前的數字，避免每個瀏覽器與匿名請求都掃描整張表。
-* `GET /metrics`（匿名）：Prometheus 格式，含 ASP.NET Core 與 `SkiJobControl.Console` Meter。`skijob_queue_jobs{status}` 為各狀態任務數（每 15 秒取樣；無法讀取儲存體時不輸出）。
-* Host 以 `SkiJobControl.Host` Meter 發佈，設定 `OTEL_EXPORTER_OTLP_ENDPOINT` 後以 OTLP 主動推送（工作機不需開放連入埠），`service.instance.id` 為 NodeId。`skijob.job.duration` 為 Worker 回報完成的任務時長（標籤 `result`）；停機時歸還佇列的任務在 `skijob.jobs.completed` 標為 `released`，不計入時長；因 Worker 死亡而中斷的任務計入 `skijob.jobs.lost`。
+* `GET /health`（匿名）：含 `ClusterHealthCheck`；無節點連線為 Degraded、Repository 無法存取為 Unhealthy，否則 Healthy（回報已連線節點數）。
+* Console `GET /metrics`（匿名）：Prometheus 格式，含 ASP.NET Core 與 `SkiJobControl.Console` Meter。
+* Host `GET /metrics`（匿名）：設定 `Host:MetricsPort` 後啟用，含 `SkiJobControl.Host` Meter；停機等待任務期間仍可抓取。未啟用時可用 `dotnet-counters`。
+
+| 指標（Prometheus 名稱） | 來源 | 說明 |
+|---|---|---|
+| `skijob_queue_jobs{state}` | Console | 未完成的任務數：`due`（可立即執行，等待 Worker）、`scheduled`（排程未到或重試退避中）、`processing` |
+| `skijob_queue_oldest_wait_seconds` | Console | 等最久的 `due` 任務已等待的秒數，沒有則為 0 |
+| `skijob_job_duration_seconds{result}` | Host | 每次執行的時間分布：`success`、`failed`、`released`（Host 停機而歸還）、`lost`（Worker 中斷，含逾時） |
+| `skijob_jobs_completed_total{result}` | Host | Worker 回報的執行結果：`success`、`failed`、`released`。以執行次數計，會重試的失敗也算一次 |
+| `skijob_jobs_dispatched_total`、`skijob_jobs_lost_total{reason}`、`skijob_leases_reclaimed_total`、`skijob_commands_received_total{type}` | Host | 派工、Worker 中斷、回收租約、收到的指令 |
+| `skijob_pool_size`、`skijob_pool_active` | Host | 設定的 Worker 數、忙碌的 Worker 數 |
+| `skijob_console_nodes_connected`、`skijob_console_workers_active`、`skijob_console_commands_sent_total{type,result}`、`skijob_console_status_updates_total` | Console | 節點與指令 |
+
+佇列指標只由 Console 回報，避免每個 Host 重複計數。Console 依 `Console:QueueMetricsIntervalSeconds` 定期取樣，只統計未完成的任務；讀取失敗時該指標會消失，而不是停在舊值。
+
+建議的告警條件（門檻請依工作量調整）：
+
+| 狀況 | PromQL |
+|---|---|
+| 任務塞車 | `skijob_queue_oldest_wait_seconds > 300` |
+| 讀不到佇列，或 Console 停止 | `absent(skijob_queue_jobs)` |
+| 沒有 Host 連線 | `skijob_console_nodes_connected == 0` |
+| 失敗率過高 | `sum(rate(skijob_jobs_completed_total{result="failed"}[10m])) / sum(rate(skijob_jobs_completed_total[10m])) > 0.1` |
+| Worker 或 Host 異常中斷 | `increase(skijob_leases_reclaimed_total[10m]) > 0 or increase(skijob_jobs_lost_total{reason!="OperatorTerminated",reason!="HostStopping"}[10m]) > 0` |
+
+前四項請加上持續時間（例如 `for: 2m`），避免 Console 或 Prometheus 重新啟動時短暫誤報。最後一項不需要。Host 啟動時會先將這些計數回報為 0，第一次中斷才看得出增加；若中斷發生在 Prometheus 首次抓取之前，則不會觸發。
 * 全程 `ILogger` 結構化日誌；Host 每 10 秒輸出 `HealthCheck`（見 2.2）。
 * Web UI 系統事件 Log：給操作人員看的即時事件（見 3.5），不取代伺服器日誌。
-
-### 5.1 舊任務清理
-`Retention:SucceededDays` / `FailedDays` 大於 0 時，Console 在啟動時與之後每小時刪除逾期的已完成任務，每批最多 1000 筆；預設不刪除。Pending 與 Processing 永不刪除。多個 Console 同時執行也安全。
 
 ## 6. 部署
 * **Console**：中央伺服器，開放 `HttpPort`(5249) 與 `GrpcPort`(5250)。

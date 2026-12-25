@@ -10,20 +10,16 @@ public sealed class ConsoleMetrics : IDisposable
     public const string MeterName = "SkiJobControl.Console";
 
     private readonly Meter _meter = new(MeterName);
+    private volatile QueueDepth? _queueDepth;
 
     public Counter<long> StatusUpdates { get; }
     public Counter<long> CommandsSent { get; }
 
-    public ObservableGauge<int> QueueJobs { get; }
-
-    private sealed record Sample(QueueStats Stats);
-    private volatile Sample? _queue;
-
-    /// <summary>Latest queue depth, set by <see cref="QueueMetricsSampler"/>; null reports nothing.</summary>
-    public QueueStats? QueueStats
+    /// <summary>Latest sample, set by <see cref="QueueDepthSampler"/>. Null, i.e. not reported, while the queue cannot be read.</summary>
+    public QueueDepth? QueueDepth
     {
-        get => _queue?.Stats;
-        set => _queue = value is { } stats ? new Sample(stats) : null;
+        get => _queueDepth;
+        set => _queueDepth = value;
     }
 
     public ConsoleMetrics(NodeSessionManager sessions)
@@ -32,20 +28,15 @@ public sealed class ConsoleMetrics : IDisposable
         CommandsSent = _meter.CreateCounter<long>("skijob.console.commands_sent", description: "Control commands sent to nodes (tag: type, result)");
         _meter.CreateObservableGauge("skijob.console.nodes_connected", () => sessions.Count, description: "Connected Host nodes");
         _meter.CreateObservableGauge("skijob.console.workers_active", () => sessions.GetNodeStatuses().Sum(s => s.ActiveWorkers), description: "Busy workers across all nodes");
-        QueueJobs = _meter.CreateObservableGauge("skijob.queue.jobs", MeasureQueue, description: "Jobs in the store (tag: status)");
+        _meter.CreateObservableGauge("skijob.queue.jobs", () => QueueDepth is { } q
+            ? new Measurement<int>[] { new(q.Due, State("due")), new(q.Scheduled, State("scheduled")), new(q.Processing, State("processing")) }
+            : [], description: "Unfinished jobs (tag: state)");
+        _meter.CreateObservableGauge("skijob.queue.oldest_wait", () => QueueDepth is { } q
+            ? new Measurement<double>[] { new(q.OldestWait.TotalSeconds) }
+            : [], unit: "s", description: "How long the longest-waiting due job has been waiting for a worker");
     }
 
-    private IEnumerable<Measurement<int>> MeasureQueue()
-    {
-        if (QueueStats is not { } stats) return [];
-        return
-        [
-            new(stats.Pending, new KeyValuePair<string, object?>("status", "pending")),
-            new(stats.Processing, new KeyValuePair<string, object?>("status", "processing")),
-            new(stats.Succeeded, new KeyValuePair<string, object?>("status", "succeeded")),
-            new(stats.Failed, new KeyValuePair<string, object?>("status", "failed"))
-        ];
-    }
+    private static KeyValuePair<string, object?> State(string state) => new("state", state);
 
     public void Dispose() => _meter.Dispose();
 }

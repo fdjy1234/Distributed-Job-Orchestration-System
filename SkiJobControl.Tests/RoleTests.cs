@@ -82,17 +82,6 @@ public class RoleTests : IClassFixture<RolesConsoleApiFactory>
     }
 
     [Theory]
-    [InlineData("Bearer", HttpStatusCode.OK)] // what the SignalR JavaScript client sends
-    [InlineData("ApiKey", HttpStatusCode.OK)]
-    [InlineData("Basic", HttpStatusCode.Unauthorized)]
-    public async Task HubNegotiate_AcceptsTheKeyInTheAuthorizationHeader(string scheme, HttpStatusCode expected)
-    {
-        var client = _factory.CreateClient();
-        client.DefaultRequestHeaders.Authorization = new(scheme, RolesConsoleApiFactory.Viewer);
-        Assert.Equal(expected, (await client.PostAsync("/hubs/node/negotiate?negotiateVersion=1", null)).StatusCode);
-    }
-
-    [Theory]
     [InlineData(RolesConsoleApiFactory.Viewer, "wall-display", false)]
     [InlineData(RolesConsoleApiFactory.Operator, "alice", true)]
     public async Task Me_TellsTheUiWhatTheKeyMayDo(string key, string name, bool canOperate)

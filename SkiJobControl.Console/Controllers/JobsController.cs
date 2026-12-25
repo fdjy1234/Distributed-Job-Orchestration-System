@@ -15,21 +15,21 @@ namespace SkiJobControl.Console.Controllers;
 public class JobsController : ControllerBase
 {
     private readonly IJobRepository _repository;
+    private readonly QueueStatsCache _stats;
     private readonly AuditLogger _audit;
     private readonly ISystemEventLog _events;
     private readonly TimeProvider _time;
-    private readonly QueueStatsCache _stats;
 
-    public JobsController(IJobRepository repository, AuditLogger audit, ISystemEventLog events, TimeProvider time, QueueStatsCache stats)
+    public JobsController(IJobRepository repository, QueueStatsCache stats, AuditLogger audit, ISystemEventLog events, TimeProvider time)
     {
         _repository = repository;
+        _stats = stats;
         _audit = audit;
         _events = events;
         _time = time;
-        _stats = stats;
     }
 
-    /// <summary>Queue depth per status, at most <see cref="QueueStatsCache.MaxAge"/> old.</summary>
+    /// <summary>Number of jobs per status, up to a few seconds old.</summary>
     [HttpGet("stats")]
     public async Task<ActionResult<QueueStats>> GetStats(CancellationToken ct) => Ok(await _stats.GetAsync(ct));
 

@@ -23,8 +23,6 @@ public static class WorkerProtocol
     public const string MsgProgress = "Progress";
     public const string MsgJobFinished = "JobFinished";
     public const string MsgJobFailed = "JobFailed";
-    /// <summary>Error of a <see cref="MsgJobFailed"/> whose job went back to the queue because the worker was told to stop.</summary>
-    public const string ReleasedError = "Host is stopping; job returned to the queue";
     public const string MsgExiting = "Exiting";
 
     public static string Encode(WorkerCommand command) => Prefix + JsonSerializer.Serialize(command, ProtocolJsonContext.Default.WorkerCommand);

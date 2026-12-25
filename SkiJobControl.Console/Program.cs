@@ -20,10 +20,6 @@ builder.Services.AddOptions<ConsoleOptions>()
     .Bind(builder.Configuration.GetSection(ConsoleOptions.SectionName))
     .ValidateDataAnnotations()
     .ValidateOnStart();
-builder.Services.AddOptions<RetentionOptions>()
-    .Bind(builder.Configuration.GetSection(RetentionOptions.SectionName))
-    .ValidateDataAnnotations()
-    .ValidateOnStart();
 builder.Services.Configure<SecurityOptions>(builder.Configuration.GetSection(SecurityOptions.SectionName));
 
 var consoleOptions = builder.Configuration.GetSection(ConsoleOptions.SectionName).Get<ConsoleOptions>() ?? new ConsoleOptions();
@@ -94,10 +90,10 @@ builder.Services.AddSingleton<ISystemEventLog, SignalRSystemEventLog>();
 builder.Services.AddSingleton<WorkerStateTracker>();
 builder.Services.AddSingleton<ConsoleMetrics>();
 builder.Services.AddSingleton<AuditLogger>();
-builder.Services.AddSingleton<QueueStatsCache>();
 builder.Services.AddHostedService<StaleSessionSweeper>();
-builder.Services.AddHostedService<JobRetentionService>();
-builder.Services.AddHostedService<QueueMetricsSampler>();
+builder.Services.AddHostedService<QueueDepthSampler>();
+builder.Services.AddHostedService<JobCleanup>();
+builder.Services.AddSingleton<QueueStatsCache>();
 
 builder.Services.AddGrpc(o =>
 {

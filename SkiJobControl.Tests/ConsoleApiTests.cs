@@ -57,6 +57,17 @@ public class ConsoleApiTests : IClassFixture<ConsoleApiFactory>
         return client;
     }
 
+    /// <summary>The SignalR JavaScript client sends the key this way when it opens the connection.</summary>
+    [Theory]
+    [InlineData(ConsoleApiFactory.ApiKey, HttpStatusCode.OK)]
+    [InlineData("wrong", HttpStatusCode.Unauthorized)]
+    public async Task SignalR_Negotiate_AcceptsTheKeyAsBearerToken(string key, HttpStatusCode expected)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/hubs/node/negotiate?negotiateVersion=1");
+        request.Headers.Authorization = new("Bearer", key);
+        Assert.Equal(expected, (await Client(apiKey: null).SendAsync(request)).StatusCode);
+    }
+
     [Fact]
     public async Task Health_IsAnonymous()
     {

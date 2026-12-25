@@ -19,10 +19,12 @@ public sealed record WorkerSnapshot(
     public bool IsBusy => Status is WorkerProcessManager.StatusRunning or WorkerProcessManager.StatusAssigned;
 }
 
-public sealed record WorkerLostJob(int ProcessId, string JobId, string ExecutionId, WorkerLossReason Reason);
+/// <param name="Duration">Time since the job was assigned or, once the worker confirmed it, started.</param>
+public sealed record WorkerLostJob(int ProcessId, string JobId, string ExecutionId, WorkerLossReason Reason, TimeSpan? Duration = null);
 
-/// <param name="Duration">How long the worker ran the job; null when it never started it.</param>
-public sealed record WorkerJobResult(int ProcessId, string JobId, bool Succeeded, string? Error, TimeSpan? Duration = null);
+/// <param name="Duration">Null if the worker never started the job.</param>
+/// <param name="Released">Not a failure: the worker gave the job back because the Host is stopping.</param>
+public sealed record WorkerJobResult(int ProcessId, string JobId, bool Succeeded, string? Error, TimeSpan? Duration = null, bool Released = false);
 
 /// <summary>Abstraction over <see cref="WorkerProcessManager"/> so the dispatcher and maintenance loops can be unit tested.</summary>
 public interface IWorkerPool

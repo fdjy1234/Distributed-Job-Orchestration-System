@@ -3,7 +3,6 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using SkiJobControl.Core.Models;
-using SkiJobControl.Core.Protocol;
 using SkiJobControl.Core.Repositories;
 using SkiJobControl.Host.Options;
 
@@ -49,16 +48,17 @@ public sealed class HostService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        _metrics.ReportZeros();
         _processManager.WorkerLostJob += lost => Enqueue(ct => HandleLostJobAsync(lost, ct));
         _processManager.JobCompleted += result => Enqueue(_ =>
         {
-            // A job handed back because this Host is stopping did not fail, and must not look like it in alerts.
-            var released = result.Error == WorkerProtocol.ReleasedError;
-            var tag = new KeyValuePair<string, object?>("result", result.Succeeded ? "success" : released ? "released" : "failed");
-            _metrics.JobsCompleted.Add(1, tag);
-            if (!released && result.Duration is { } duration) _metrics.JobDurationSeconds.Record(duration.TotalSeconds, tag);
+            var outcome = result.Succeeded ? "success" : result.Released ? "released" : "failed";
+            _metrics.JobsCompleted.Add(1, new KeyValuePair<string, object?>("result", outcome));
+            _metrics.RecordDuration(result.Duration, outcome);
             if (result.Succeeded)
                 _logger.LogInformation("Job {JobId} finished on worker {Pid}", result.JobId, result.ProcessId);
+            else if (result.Released)
+                _logger.LogInformation("Worker {Pid} gave up job {JobId}: {Error}", result.ProcessId, result.JobId, result.Error);
             else
                 _logger.LogWarning("Job {JobId} failed on worker {Pid}: {Error}", result.JobId, result.ProcessId, result.Error);
             return Task.CompletedTask;
@@ -137,6 +137,7 @@ public sealed class HostService : BackgroundService
     private async Task HandleLostJobAsync(WorkerLostJob lost, CancellationToken ct)
     {
         _metrics.JobsLost.Add(1, new KeyValuePair<string, object?>("reason", lost.Reason.ToString()));
+        _metrics.RecordDuration(lost.Duration, "lost");
 
         if (lost.Reason == WorkerLossReason.OperatorTerminated)
         {

@@ -29,6 +29,14 @@ public sealed class ConsoleOptions
     [Range(1, 60)]
     public int CommandTimeoutSeconds { get; set; } = 5;
 
+    /// <summary>How often the queue depth reported by <c>/metrics</c> is read from the job store.</summary>
+    [Range(1, 3600)]
+    public int QueueMetricsIntervalSeconds { get; set; } = 15;
+
+    /// <summary>Succeeded and Failed jobs are deleted this many days after their last update; 0 keeps them forever.</summary>
+    [Range(0, 3650)]
+    public int JobRetentionDays { get; set; } = 30;
+
     public TimeSpan CommandTimeout => TimeSpan.FromSeconds(CommandTimeoutSeconds);
     public TimeSpan StaleNodeTimeout => TimeSpan.FromSeconds(StaleNodeTimeoutSeconds);
 }
