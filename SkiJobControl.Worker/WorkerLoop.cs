@@ -25,6 +25,7 @@ public sealed class WorkerLoop
     private Task? _jobTask;
     private string? _currentJobId;
     private string? _currentExecutionId;
+    private volatile bool _busy;
     private volatile bool _terminating;
 
     public WorkerLoop(IJobRepository repository, JobHandlerRegistry handlers, TextReader input, TextWriter output)
@@ -75,12 +76,13 @@ public sealed class WorkerLoop
 
     private void StartJob(string jobId, string executionId, CancellationToken shutdownToken)
     {
-        if (_jobTask is { IsCompleted: false })
+        if (_busy)
         {
             Send(WorkerMessage.JobFailed(jobId, $"Worker is busy with job {_currentJobId}"));
             return;
         }
 
+        _busy = true;
         _currentJobId = jobId;
         _currentExecutionId = executionId;
         _jobCts = CancellationTokenSource.CreateLinkedTokenSource(shutdownToken);
@@ -96,15 +98,23 @@ public sealed class WorkerLoop
     private async Task ExecuteJobAsync(string jobId, string executionId, CancellationToken ct)
     {
         Send(WorkerMessage.JobStarted(jobId));
+        var result = await RunJobAsync(jobId, executionId, ct);
+
+        // Before the result is sent: the Host answers it with the next job at once.
+        _currentJobId = null;
+        _currentExecutionId = null;
+        _busy = false;
+        Send(result);
+    }
+
+    /// <summary>Runs the job, stores its result and returns the message that tells the Host. Never throws.</summary>
+    private async Task<WorkerMessage> RunJobAsync(string jobId, string executionId, CancellationToken ct)
+    {
         try
         {
             var job = await _repository.GetJobByIdAsync(jobId, ct)
                       ?? throw new InvalidOperationException($"Job {jobId} not found");
-            if (!job.IsOwnedBy(executionId))
-            {
-                Send(WorkerMessage.JobFailed(jobId, LeaseLostError)); // reassigned before we started; do no work
-                return;
-            }
+            if (!job.IsOwnedBy(executionId)) return WorkerMessage.JobFailed(jobId, LeaseLostError); // reassigned before we started; do no work
 
             var handler = _handlers.Resolve(job.JobType)
                           ?? throw new InvalidOperationException($"No handler registered for job type '{job.JobType}'");
@@ -114,7 +124,7 @@ public sealed class WorkerLoop
             await handler.ExecuteAsync(new JobContext(job, progress), ct);
 
             var accepted = await _repository.CompleteJobAsync(jobId, executionId, CancellationToken.None);
-            Send(accepted ? WorkerMessage.JobFinished(jobId) : WorkerMessage.JobFailed(jobId, LeaseLostError));
+            return accepted ? WorkerMessage.JobFinished(jobId) : WorkerMessage.JobFailed(jobId, LeaseLostError);
         }
         catch (Exception ex)
         {
@@ -125,8 +135,7 @@ public sealed class WorkerLoop
                 {
                     // The Host asked this worker to go away; that is not the job's fault, so it keeps its retries.
                     var released = await _repository.ReleaseJobAsync(jobId, executionId, CancellationToken.None);
-                    Send(WorkerMessage.JobFailed(jobId, released ? ReleasedError : LeaseLostError));
-                    return;
+                    return WorkerMessage.JobFailed(jobId, released ? ReleasedError : LeaseLostError);
                 }
 
                 // No effect when the lease was lost, so cancelling a stale execution never disturbs the new owner.
@@ -139,12 +148,7 @@ public sealed class WorkerLoop
             {
                 Console.Error.WriteLine($"Failed to update status of {jobId}: {updateEx.Message}");
             }
-            Send(WorkerMessage.JobFailed(jobId, error));
-        }
-        finally
-        {
-            _currentJobId = null;
-            _currentExecutionId = null;
+            return WorkerMessage.JobFailed(jobId, error);
         }
     }
 

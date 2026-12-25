@@ -17,6 +17,7 @@ public sealed class JobDispatcher
     private readonly HostMetrics _metrics;
     private readonly ILogger<JobDispatcher> _logger;
     private readonly string _nodeId;
+    private readonly SemaphoreSlim _workerIdle = new(0, 1);
 
     public JobDispatcher(
         IWorkerPool pool,
@@ -34,6 +35,11 @@ public sealed class JobDispatcher
         _metrics = metrics;
         _logger = logger;
         _nodeId = identity.NodeId;
+        _pool.WorkerIdle += () =>
+        {
+            try { _workerIdle.Release(); }
+            catch (SemaphoreFullException) { /* already signalled */ }
+        };
     }
 
     public async Task RunAsync(CancellationToken ct)
@@ -51,8 +57,11 @@ public sealed class JobDispatcher
                 _logger.LogWarning(ex, "Job polling error");
             }
 
-            // When a job was just assigned, immediately try to fill the next idle worker.
-            try { await Task.Delay(assigned ? TimeSpan.FromMilliseconds(100) : _options.PollInterval, ct); }
+            // There may be more jobs and more idle workers.
+            if (assigned) continue;
+
+            // Without the signal, a worker would do nothing for up to PollInterval after every job.
+            try { await _workerIdle.WaitAsync(_options.PollInterval, ct); }
             catch (OperationCanceledException) { break; }
         }
     }

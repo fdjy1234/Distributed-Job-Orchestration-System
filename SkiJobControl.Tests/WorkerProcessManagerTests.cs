@@ -100,6 +100,26 @@ public sealed class WorkerProcessManagerTests : IDisposable
         Assert.NotEqual(first, second);
     }
 
+    /// <summary>Also after a job that did not exist: what counts is that the worker can take another one.</summary>
+    [Fact]
+    public async Task WorkerIdle_IsRaised_WhenAWorkerIsReady_AndAfterEachJob()
+    {
+        var idle = new SemaphoreSlim(0);
+        _manager = new WorkerProcessManager(HealthyWorker(), 1, _log, _time);
+        _manager.WorkerIdle += () => idle.Release();
+        _manager.Initialize();
+        Assert.True(await idle.WaitAsync(TimeSpan.FromSeconds(20)));
+
+        var pid = _manager.TryReserveIdleWorker()!.Value;
+        _manager.ReleaseReservation(pid); // the dispatcher itself: must not wake it, or an empty queue would be polled without pause
+        Assert.False(await idle.WaitAsync(200));
+
+        _manager.TryReserveIdleWorker();
+        Assert.True(_manager.AssignJob(pid, "NO_SUCH_JOB", "E", null));
+        Assert.True(await idle.WaitAsync(TimeSpan.FromSeconds(20)));
+        Assert.Equal(pid, _manager.TryReserveIdleWorker());
+    }
+
     [Fact]
     public async Task WorkerThatNeverReportsReady_GetsNoJob_AndIsKilledAfterTheStartTimeout()
     {

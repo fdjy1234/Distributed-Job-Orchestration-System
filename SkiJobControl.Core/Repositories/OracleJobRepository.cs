@@ -10,8 +10,10 @@ namespace SkiJobControl.Core.Repositories;
 /// </summary>
 public class OracleJobRepository : IJobRepository
 {
+    // The CAST keeps the type of priority the same whatever plan Oracle picks. Read through ix_jobs_dequeue (priority DESC) it has
+    // no precision; when the plan then changes, the driver returns another type than it announced and every dequeue fails.
     private const string SelectColumns = @"
-        job_id AS JobId, job_type AS JobType, payload AS Payload, status AS Status, priority AS Priority,
+        job_id AS JobId, job_type AS JobType, payload AS Payload, status AS Status, CAST(priority AS NUMBER(5)) AS Priority,
         scheduled_at AS ScheduledAtUtc, worker_id AS WorkerId, execution_id AS ExecutionId, lease_expire AS LeaseExpireUtc,
         retry_count AS RetryCount, max_retries AS MaxRetries, last_error AS LastError, timeout_seconds AS TimeoutSeconds, update_time AS UpdateTimeUtc";
 
@@ -45,7 +47,8 @@ public class OracleJobRepository : IJobRepository
         {
             // NOTE: Do not use ROWNUM / FETCH FIRST here - Oracle applies them before SKIP LOCKED,
             // so if the first candidate row is locked the query returns nothing.
-            // With SKIP LOCKED, rows are locked as they are fetched, so we read only one row.
+            // With SKIP LOCKED, rows are locked as they are fetched. The driver fetches many at once by default, which would
+            // hide those jobs from every other Host: with a short queue they would find nothing although there is work.
             var types = jobTypes?.Select(t => t.ToLowerInvariant()).ToArray() ?? [];
             var sql = $@"
                 SELECT {SelectColumns}
@@ -53,14 +56,16 @@ public class OracleJobRepository : IJobRepository
                 WHERE status = :pending
                   AND (scheduled_at IS NULL OR scheduled_at <= SYS_EXTRACT_UTC(SYSTIMESTAMP))
                   AND NOT EXISTS (SELECT 1 FROM job_dependencies d WHERE d.job_id = jobs.job_id)
-                  {(types.Length > 0 ? "AND LOWER(job_type) IN :types" : "")}
+                  {(types.Length > 0 ? $"AND LOWER(job_type) IN ({string.Join(", ", types.Select((_, i) => $":type{i}"))})" : "")}
                 ORDER BY priority DESC, update_time
                 FOR UPDATE SKIP LOCKED";
-            object args = types.Length > 0 ? new { pending = (int)JobStatus.Pending, types } : new { pending = (int)JobStatus.Pending };
 
             Job? job = null;
-            using (var reader = await connection.ExecuteReaderAsync(new CommandDefinition(sql, args, transaction, cancellationToken: ct)))
+            using (var command = new OracleCommand(sql, connection) { Transaction = transaction, BindByName = true, FetchSize = 1 }) // in bytes: one row
             {
+                command.Parameters.Add(new OracleParameter("pending", OracleDbType.Int32) { Value = (int)JobStatus.Pending });
+                for (var i = 0; i < types.Length; i++) command.Parameters.Add(new OracleParameter($"type{i}", types[i]));
+                using var reader = await command.ExecuteReaderAsync(ct);
                 var parser = reader.GetRowParser<Job>();
                 if (await reader.ReadAsync(ct)) job = parser(reader);
             }

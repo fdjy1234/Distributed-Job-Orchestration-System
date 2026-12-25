@@ -35,6 +35,31 @@ public class JobDispatcherTests
         _pool.Verify(p => p.ReleaseReservation(It.IsAny<int>()), Times.Never);
     }
 
+    /// <summary>With an interval that never passes here, so only the worker's event can make it look again.</summary>
+    [Fact]
+    public async Task Run_GivesTheNextJobToAWorker_AsSoonAsItIsIdle()
+    {
+        _options.Value.PollIntervalMs = 60000;
+        var idle = 2;
+        var assigned = new SemaphoreSlim(0);
+        _pool.Setup(p => p.TryReserveIdleWorker()).Returns(() => Interlocked.Decrement(ref idle) >= 0 ? 1 : null);
+        _pool.Setup(p => p.AssignJob(1, It.IsAny<string>(), It.IsAny<string>(), null)).Returns(true).Callback(() => assigned.Release());
+        _repo.Setup(r => r.DequeueJobAsync(It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<CancellationToken>()))
+             .ReturnsAsync(() => new Job { JobId = "J", ExecutionId = "E" });
+        using var stop = new CancellationTokenSource();
+        var run = Create().RunAsync(stop.Token);
+
+        for (var i = 0; i < 2; i++) Assert.True(await assigned.WaitAsync(TimeSpan.FromSeconds(5)), "both idle workers get a job at once");
+        Assert.False(await assigned.WaitAsync(200));
+
+        Interlocked.Exchange(ref idle, 1);
+        _pool.Raise(p => p.WorkerIdle += null);
+        Assert.True(await assigned.WaitAsync(TimeSpan.FromSeconds(5)), "the worker that finished gets the next job at once");
+
+        stop.Cancel();
+        await run;
+    }
+
     [Fact]
     public async Task DispatchOnce_ReleasesReservation_WhenQueueEmpty()
     {

@@ -51,6 +51,10 @@ jobs:
           name: test-results-${{ matrix.os }}
           path: TestResults
 
+      - name: Run jobs through real processes for a minute
+        if: runner.os == 'Linux'
+        run: dotnet run --project SkiJobControl.LoadTest --no-build -c Release -- soak --minutes 1
+
       - name: Vulnerable package check
         if: runner.os == 'Linux'
         run: |

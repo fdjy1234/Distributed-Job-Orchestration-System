@@ -121,6 +121,18 @@ public abstract class JobRepositoryContract
         Assert.Equal(20, ids.Distinct().Count());
     }
 
+    /// <summary>A Host that finds nothing waits seconds before it asks again.</summary>
+    protected async Task ConcurrentDequeues_AllGetAJob_WhenThereAreEnoughCore()
+    {
+        var repo = Repo;
+        for (var round = 0; round < 5; round++)
+        {
+            for (int i = 0; i < 8; i++) await repo.EnqueueJobAsync(new Job { JobId = $"R{round}_{i}", JobType = "noop", Payload = "{}" });
+            var jobs = await Task.WhenAll(Enumerable.Range(0, 8).Select(n => Task.Run(() => repo.DequeueJobAsync($"node-{n}", Lease))));
+            Assert.All(jobs, Assert.NotNull);
+        }
+    }
+
     protected async Task ExpiredLease_IsReclaimed_UnlessItWasRenewedCore()
     {
         foreach (var id in new[] { "LOST", "KEPT" }) await Repo.EnqueueJobAsync(new Job { JobId = id, JobType = "noop", Payload = "{}" });
@@ -258,6 +270,7 @@ public sealed class FileJobRepositoryContractTests : JobRepositoryContract, IDis
     [Fact] public Task FinishedJob_CannotBeChangedByItsOwnExecution() => FinishedJob_CannotBeChangedByItsOwnExecutionCore();
     [Fact] public Task Dequeue_TakesTheHighestPriorityThenTheOldest_AndSkipsJobsNotDue() => Dequeue_TakesTheHighestPriorityThenTheOldest_AndSkipsJobsNotDueCore();
     [Fact] public Task ConcurrentDequeues_NeverReturnTheSameJobTwice() => ConcurrentDequeues_NeverReturnTheSameJobTwiceCore();
+    [Fact] public Task ConcurrentDequeues_AllGetAJob_WhenThereAreEnough() => ConcurrentDequeues_AllGetAJob_WhenThereAreEnoughCore();
     [Fact] public Task ExpiredLease_IsReclaimed_UnlessItWasRenewed() => ExpiredLease_IsReclaimed_UnlessItWasRenewedCore();
     [Fact] public Task FailedJob_CanBeRequeuedWithAFreshRetryBudget() => FailedJob_CanBeRequeuedWithAFreshRetryBudgetCore();
     [Fact] public Task DuplicateId_IsRejected_AndQueriesFilterByStatus() => DuplicateId_IsRejected_AndQueriesFilterByStatusCore();
@@ -298,6 +311,7 @@ public sealed class OracleJobRepositoryContractTests : JobRepositoryContract
     [OracleFact] public Task FinishedJob_CannotBeChangedByItsOwnExecution() => FinishedJob_CannotBeChangedByItsOwnExecutionCore();
     [OracleFact] public Task Dequeue_TakesTheHighestPriorityThenTheOldest_AndSkipsJobsNotDue() => Dequeue_TakesTheHighestPriorityThenTheOldest_AndSkipsJobsNotDueCore();
     [OracleFact] public Task ConcurrentDequeues_NeverReturnTheSameJobTwice() => ConcurrentDequeues_NeverReturnTheSameJobTwiceCore();
+    [OracleFact] public Task ConcurrentDequeues_AllGetAJob_WhenThereAreEnough() => ConcurrentDequeues_AllGetAJob_WhenThereAreEnoughCore();
     [OracleFact] public Task ExpiredLease_IsReclaimed_UnlessItWasRenewed() => ExpiredLease_IsReclaimed_UnlessItWasRenewedCore();
     [OracleFact] public Task FailedJob_CanBeRequeuedWithAFreshRetryBudget() => FailedJob_CanBeRequeuedWithAFreshRetryBudgetCore();
     [OracleFact] public Task DuplicateId_IsRejected_AndQueriesFilterByStatus() => DuplicateId_IsRejected_AndQueriesFilterByStatusCore();
@@ -307,6 +321,26 @@ public sealed class OracleJobRepositoryContractTests : JobRepositoryContract
     [OracleFact] public Task Owner_CanFailWithRetry_AndAbortWithoutRetry() => Owner_CanFailWithRetry_AndAbortWithoutRetryCore();
     [OracleTheory, InlineData('a'), InlineData('中')] public Task LargestJobTheApiAccepts_IsStoredUnchanged(char payloadChar) => LargestJobTheApiAccepts_IsStoredUnchangedCore(payloadChar);
     [OracleFact] public Task LongError_IsTruncated_AndTheFailureIsStillRecorded() => LongError_IsTruncated_AndTheFailureIsStillRecordedCore();
+
+    /// <summary>Oracle may change the plan at any time, for example after gathering statistics. Read through ix_jobs_dequeue, priority has another type.</summary>
+    [OracleFact]
+    public async Task Dequeue_StillWorks_WhenOracleChangesItsPlan()
+    {
+        for (var i = 0; i < 6; i++) await Repo.EnqueueJobAsync(new Job { JobId = $"J{i}", JobType = "noop" });
+        using var connection = new OracleConnection(Environment.GetEnvironmentVariable(OracleFactAttribute.EnvVar));
+        try
+        {
+            foreach (var state in new[] { "VISIBLE", "INVISIBLE", "VISIBLE" })
+            {
+                connection.Execute($"ALTER INDEX ix_jobs_dequeue {state}");
+                for (var i = 0; i < 2; i++) Assert.NotNull(await Repo.DequeueJobAsync("node", TimeSpan.FromMinutes(1)));
+            }
+        }
+        finally
+        {
+            connection.Execute("ALTER INDEX ix_jobs_dequeue VISIBLE");
+        }
+    }
 }
 
 public sealed class OracleFactAttribute : FactAttribute

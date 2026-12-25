@@ -134,6 +134,29 @@ public class WorkerLoopTests : IDisposable
         Assert.Contains("busy", Messages().Single(m => m.JobId == "J2" && m.Type == WorkerProtocol.MsgJobFailed).Error);
     }
 
+    /// <summary>The Host sends the next job as soon as it reads the result, which can be before the worker has returned from writing it.</summary>
+    [Fact]
+    public async Task NextStartJob_IsAccepted_FromTheMomentTheResultIsWritten()
+    {
+        foreach (var id in new[] { "J1", "J2" }) await _repo.EnqueueJobAsync(new Job { JobId = id, JobType = "noop" });
+        var (first, second) = (await ClaimAsync(), await ClaimAsync());
+        _stdout.AfterWrite = line =>
+        {
+            if (!line.Contains(WorkerProtocol.MsgJobFinished) || !line.Contains("J1")) return;
+            _stdin.Write(WorkerProtocol.Encode(WorkerCommand.StartJob("J2", second)));
+            Thread.Sleep(300); // the loop reads the command while this write is still going on
+        };
+        var (_, run, _) = Start(new JobHandlerRegistry().Register("noop", new SimulatedWorkHandler(10)));
+
+        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.StartJob("J1", first)));
+        await WaitUntil(() => Messages().Any(m => m.JobId == "J2" && m.Type is WorkerProtocol.MsgJobFinished or WorkerProtocol.MsgJobFailed));
+        _stdin.Write(WorkerProtocol.Encode(WorkerCommand.Terminate));
+        await run;
+
+        Assert.DoesNotContain(Messages(), m => m.Type == WorkerProtocol.MsgJobFailed);
+        Assert.Equal(JobStatus.Succeeded, (await _repo.GetJobByIdAsync("J2"))!.Status);
+    }
+
     [Fact]
     public async Task PlainTextLines_AreIgnored()
     {
@@ -247,9 +270,12 @@ public class WorkerLoopTests : IDisposable
     {
         private readonly object _lock = new();
 
+        public Action<string>? AfterWrite { get; set; }
+
         public override void WriteLine(string? value)
         {
             lock (_lock) base.WriteLine(value);
+            AfterWrite?.Invoke(value ?? "");
         }
 
         public override string ToString()

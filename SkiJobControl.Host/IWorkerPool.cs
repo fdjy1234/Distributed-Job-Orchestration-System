@@ -59,6 +59,9 @@ public interface IWorkerPool
     /// <summary>Raised when a worker exits while it still owned a job.</summary>
     event Action<WorkerLostJob>? WorkerLostJob;
 
+    /// <summary>Raised when a worker has become ready, or has finished its job, and can take the next one.</summary>
+    event Action? WorkerIdle;
+
     /// <summary>Raised when a worker reports JobFinished / JobFailed.</summary>
     event Action<WorkerJobResult>? JobCompleted;
 }
