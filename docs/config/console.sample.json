@@ -7,7 +7,8 @@
     "StaleNodeTimeoutSeconds": 15,
     "CommandTimeoutSeconds": 5,
     "QueueMetricsIntervalSeconds": 15,
-    "JobRetentionDays": 30
+    "JobRetentionDays": 30,
+    "TrustedProxies": []
   },
   "Security": {
     "ApiKey": "change-me-to-a-long-random-secret",

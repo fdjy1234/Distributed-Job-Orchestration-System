@@ -1,5 +1,4 @@
 using System.ComponentModel.DataAnnotations;
-using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SkiJobControl.Console.Auth;
@@ -37,9 +36,11 @@ public class JobsController : ControllerBase
     public async Task<ActionResult<IReadOnlyList<Job>>> List(
         [FromQuery] JobStatus? status,
         [FromQuery, Range(1, 1000)] int take = 100,
+        [FromQuery] bool includePayload = true,
         CancellationToken ct = default)
-        => Ok(await _repository.ListJobsAsync(status, take, ct));
+        => Ok(await _repository.ListJobsAsync(status, take, includePayload, ct));
 
+    /// <summary>One job with every attempt to run it.</summary>
     [HttpGet("{jobId}")]
     public async Task<ActionResult<Job>> Get(string jobId, CancellationToken ct)
     {
@@ -59,7 +60,9 @@ public class JobsController : ControllerBase
             Payload = string.IsNullOrWhiteSpace(request.Payload) ? "{}" : request.Payload,
             Priority = request.Priority,
             ScheduledAtUtc = request.ScheduledAtUtc?.UtcDateTime,
-            MaxRetries = request.MaxRetries ?? 3
+            MaxRetries = request.MaxRetries ?? 3,
+            TimeoutSeconds = request.TimeoutSeconds,
+            WaitingFor = request.DependsOn ?? []
         };
         try
         {
@@ -69,6 +72,10 @@ public class JobsController : ControllerBase
         {
             _audit.Record("job.enqueue", job.JobId, "conflict");
             return Problem(statusCode: StatusCodes.Status409Conflict, title: "Job already exists", detail: $"Job {job.JobId} already exists.");
+        }
+        catch (UnknownDependencyException ex)
+        {
+            return Problem(statusCode: StatusCodes.Status400BadRequest, title: "Unknown job in dependsOn", detail: ex.Message);
         }
         _stats.Invalidate();
         _audit.Record("job.enqueue", job.JobId, "accepted", $"type={job.JobType} priority={job.Priority}");
@@ -131,6 +138,28 @@ public class JobsController : ControllerBase
             : Problem(statusCode: StatusCodes.Status409Conflict, title: "Job is not failed",
                 detail: $"Job is {job.Status}; only Failed jobs can be retried.");
     }
+
+    /// <summary>Stop a job that has not started; it becomes Failed and can be retried. To stop a running job, terminate its worker.</summary>
+    [HttpPost("{jobId}/cancel")]
+    [Authorize(Policies.Operate)]
+    public async Task<IActionResult> Cancel(string jobId, CancellationToken ct)
+    {
+        if (!Identifiers.IsValid(jobId)) return NotFound();
+        if (await _repository.CancelPendingJobAsync(jobId, "Cancelled by operator", ct))
+        {
+            _stats.Invalidate();
+            _audit.Record("job.cancel", jobId, "accepted");
+            await _events.WriteAsync(SystemEventLevel.Info, $"Job cancelled: {jobId}", ct);
+            return NoContent();
+        }
+
+        var job = await _repository.GetJobByIdAsync(jobId, ct);
+        _audit.Record("job.cancel", jobId, job is null ? "not_found" : "conflict");
+        return job is null
+            ? NotFound()
+            : Problem(statusCode: StatusCodes.Status409Conflict, title: "Job is not pending",
+                detail: $"Job is {job.Status}; only Pending jobs can be cancelled.");
+    }
 }
 
 public sealed record MockJobsRequest
@@ -143,7 +172,7 @@ public sealed record MockJobsRequest
     public string? Prefix { get; init; } = "SIM";
 
     [StringLength(64)]
-    [RegularExpression("^[A-Za-z0-9_.-]*$", ErrorMessage = "JobType may contain letters, digits, '_', '.' and '-'.")]
+    [RegularExpression(JobRules.TypePattern, ErrorMessage = JobRules.TypeMessage)]
     public string? JobType { get; init; } = "simulation";
 
     /// <summary>Simulated run time of each job.</summary>
@@ -155,7 +184,8 @@ public sealed record MockJobsResult(int Queued, string Prefix, string JobType, I
 
 public sealed record EnqueueJobRequest : IValidatableObject
 {
-    public const int MaxPayloadLength = 64 * 1024;
+    public const int MaxPayloadLength = JobRules.MaxPayloadLength;
+    public const int MaxDependencies = 20;
 
     /// <summary>Optional; generated when omitted.</summary>
     [RegularExpression(Identifiers.Pattern, ErrorMessage = Identifiers.ErrorMessage)]
@@ -164,7 +194,7 @@ public sealed record EnqueueJobRequest : IValidatableObject
     /// <summary>Selects the job handler; blank is rejected because no handler could run the job.</summary>
     [Required(ErrorMessage = "JobType is required.")]
     [StringLength(64)]
-    [RegularExpression("^[A-Za-z0-9_.-]*$", ErrorMessage = "JobType may contain letters, digits, '_', '.' and '-'.")]
+    [RegularExpression(JobRules.TypePattern, ErrorMessage = JobRules.TypeMessage)]
     public string? JobType { get; init; }
 
     /// <summary>JSON document passed to the job handler.</summary>
@@ -179,20 +209,16 @@ public sealed record EnqueueJobRequest : IValidatableObject
     [Range(0, 20)]
     public int? MaxRetries { get; init; }
 
+    /// <summary>Kill the job when it runs longer; the Host's <c>JobTimeoutSeconds</c> when omitted.</summary>
+    [Range(1, JobRules.MaxTimeoutSeconds)]
+    public int? TimeoutSeconds { get; init; }
+
+    /// <summary>Ids of existing jobs that must succeed before this one runs.</summary>
+    [MaxLength(MaxDependencies)]
+    public IReadOnlyList<string>? DependsOn { get; init; }
+
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
-        if (string.IsNullOrWhiteSpace(Payload)) yield break;
-
-        bool valid;
-        try
-        {
-            using var _ = JsonDocument.Parse(Payload, new JsonDocumentOptions { MaxDepth = 32 });
-            valid = true;
-        }
-        catch (JsonException)
-        {
-            valid = false;
-        }
-        if (!valid) yield return new ValidationResult("Payload must be a valid JSON document.", [nameof(Payload)]);
+        if (JobRules.ValidatePayload(Payload) is { } problem) yield return problem;
     }
 }

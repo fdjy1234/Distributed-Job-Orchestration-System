@@ -33,9 +33,15 @@ public sealed class ConsoleOptions
     [Range(1, 3600)]
     public int QueueMetricsIntervalSeconds { get; set; } = 15;
 
-    /// <summary>Succeeded and Failed jobs are deleted this many days after their last update; 0 keeps them forever.</summary>
+    /// <summary>Succeeded and Failed jobs, and system events, are deleted this many days after their last update; 0 keeps them forever.</summary>
     [Range(0, 3650)]
     public int JobRetentionDays { get; set; } = 30;
+
+    /// <summary>
+    /// Addresses (<c>10.0.0.5</c>) or networks (<c>10.0.0.0/24</c>) of load balancers whose <c>X-Forwarded-For</c> is believed.
+    /// Without it every client behind a load balancer shares one rate limit and one address in the audit log.
+    /// </summary>
+    public List<string> TrustedProxies { get; set; } = [];
 
     public TimeSpan CommandTimeout => TimeSpan.FromSeconds(CommandTimeoutSeconds);
     public TimeSpan StaleNodeTimeout => TimeSpan.FromSeconds(StaleNodeTimeoutSeconds);

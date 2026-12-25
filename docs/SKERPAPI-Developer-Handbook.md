@@ -28,7 +28,8 @@ dotnet test SkiJobControl.Tests
 | `Console` | `StaleNodeTimeoutSeconds` | 15 | 多久未回報視為斷線 |
 | `Console` | `CommandTimeoutSeconds` | 5 | 遠端指令等待 Host 回報結果的秒數，逾時回 202（未確認） |
 | `Console` | `QueueMetricsIntervalSeconds` | 15 | 為 `/metrics` 讀取佇列深度的間隔秒數；抓取 `/metrics` 本身不會查詢 Repository |
-| `Console` | `JobRetentionDays` | 30 | 成功或失敗的任務在最後更新後保留的天數，逾期**永久刪除**；0 為永久保留。Console 啟動時與之後每小時清理一次。任務刪除後，相同的 JobId 可再次使用 |
+| `Console` | `JobRetentionDays` | 30 | 成功或失敗的任務（最後更新後）與系統事件保留的天數，逾期**永久刪除**；0 為永久保留。Console 啟動時與之後每小時清理一次。任務刪除後，相同的 JobId 可再次使用 |
+| `Console` | `TrustedProxies` | 空 | 負載平衡器的 IP 或網段（如 `10.0.0.0/24`）；只採信來自這些位址的 `X-Forwarded-For`。有 Console 備援時必須設定（架構說明書 6.1） |
 | `Security` | `ApiKey` | — | 共用 Key，擁有所有角色。非 Development 環境必須設定此項或 `Keys`，且 Key ≥ 16 字元，否則啟動失敗 |
 | `Security` | `Keys` | 空 | 每人／每個工具一把 Key：`Name`（寫入稽核日誌）、`Key`、`Role`（`Viewer` / `Operator` / `Host`）。環境變數寫法 `Security__Keys__0__Name`。名稱或 Key 重複、角色無效時啟動失敗 |
 | `Security` | `AllowAnonymous` | false | 僅在前端代理已驗證時設 true，允許非 Development 無 Key 啟動 |
@@ -38,7 +39,8 @@ dotnet test SkiJobControl.Tests
 | `Host` | `WorkerPath`, `WorkerArguments` | SkiJobControl.Worker.exe | 可為 `dotnet` + `path/to/Worker.dll`；相對路徑先以目前目錄解析，再以程式目錄解析。`appsettings.json` 預設為 `..\SkiJobControl.Worker\bin\Debug\net11.0\SkiJobControl.Worker.exe`（從 Host 專案目錄 `dotnet run`） |
 | `Host` | `MinPoolSize` | 2 | 可由 Console `scale` 動態調整 |
 | `Host` | `NodeId` | 機器名+亂數 | 建議固定；限英數與 `_ . : -`，≤128 字元 |
-| `Host` | `JobTimeoutSeconds` | 300 | 超時殺 Worker 並重排 |
+| `Host` | `JobTypes` | 空 | 此節點只執行這些任務類型（不分大小寫），空為全部。環境變數寫法 `Host__JobTypes__0` |
+| `Host` | `JobTimeoutSeconds` | 300 | 超時殺 Worker 並重排；任務自己的 `timeoutSeconds` 優先。每 `LeaseRenewIntervalSeconds` 檢查一次，實際終止時間可能晚這麼久 |
 | `Host` | `LeaseSeconds` / `LeaseRenewIntervalSeconds` / `ReclaimIntervalSeconds` | 60 / 20 / 30 | 租約機制；續租間隔不得超過租約的一半，否則啟動失敗 |
 | `Host` | `ShutdownDrainSeconds` | 30 | 停機時等待執行中任務完成的秒數；逾時的任務會歸還佇列且不扣重試。Docker `stop_grace_period`、systemd `TimeoutStopSec`、Kubernetes `terminationGracePeriodSeconds` 至少要比此值多 15 秒，否則會被強制關閉 |
 | `Host` | `PollIntervalMs` / `StatusIntervalMs` | 3000 / 2000 | |
@@ -77,9 +79,11 @@ cd SkiJobControl.Host && dotnet run
 
 **Web UI 操作**
 * 右上角輸入 API Key（存於 localStorage；Development 未設定 Key 時可留空）。
-* 「新增任務」：單筆入列（JobType、Payload JSON、優先權）。
+* 「新增任務」：單筆入列（JobType、Payload JSON、優先權）；「進階設定」可指定逾時、最早執行時間與要等待的任務。
 * 「產生模擬 Job」：輸入筆數（1–200）與前綴，批次入列 `simulation` 任務（`POST /api/jobs/mock`），每筆約 5 秒。
 * 節點卡：Pause / Resume / Drain / Scale 節點、Kill 單一 Worker。
+* 「任務」：最近更新的 50 筆，可依狀態篩選或以 JobId 查詢；點 JobId 看 Payload、錯誤與每次執行的紀錄；失敗可重試，等待中可取消。
+* 「週期排程」：新增、修改、停用、刪除，或立即執行一次。
 * 「系統事件 Log」：即時顯示節點連線、Worker 狀態變化、指令與任務佇列事件。
 
 **Host 健康檢查日誌**：Host 視窗每 10 秒輸出一行 `HealthCheck`，`SessionAlive=False` 表示未連上 Console。欄位說明見架構說明書 2.2。
@@ -100,6 +104,8 @@ docker compose up --scale host=3
 既有資料庫升級：先停止所有 Console 與 Host，執行 `docs/sql/upgrade_add_execution_id.sql`，再啟動新版。舊版 Host 不檢查 `execution_id`，不可與新版同時執行；升級時仍為 Processing 的任務會在租約過期後自動重排。
 
 若 `job_id` 欄位仍為 `VARCHAR2(64)`，另執行 `docs/sql/upgrade_widen_job_id.sql`，否則超過 64 字元的 JobId 會寫入失敗。
+
+升級到支援任務逾時、相依、排程與歷史的版本：停止所有 Console 與 Host，執行 `docs/sql/upgrade_add_schedules_dependencies_history.sql`，再啟動新版。新舊版不可同時執行，舊版 Host 會忽略相依而提早執行任務。
 
 ## 3. 專案結構
 | 專案 | 內容 |
@@ -126,7 +132,7 @@ docker compose up --scale host=3
 5. `ControlController.SendAsync` 已統一處理稽核、指標與系統事件 Log，不需另外寫入。
 
 ### 4.3 新增 Repository 實作
-實作 `IJobRepository`（注意 `DequeueJobAsync` 必須原子性地取走、設定租約並產生新的 `ExecutionId`；`RenewLeaseAsync` / `CompleteJobAsync` / `FailJobAsync` / `AbortJobAsync` 必須在同一個原子操作中檢查擁有權）。請繼承 `JobOwnershipContract` 測試新的實作，於 `JobRepositoryProvider` 與 `JobRepositoryFactory.Create` 註冊。
+實作 `IJobRepository`（注意 `DequeueJobAsync` 必須原子性地取走、設定租約並產生新的 `ExecutionId`；`RenewLeaseAsync` / `CompleteJobAsync` / `FailJobAsync` / `AbortJobAsync` 必須在同一個原子操作中檢查擁有權）。`IScheduleRepository` 與 `ISystemEventStore` 也要一併實作。請繼承 `JobRepositoryContract` 與 `StoreContract` 測試新的實作，於 `JobRepositoryProvider` 與 `JobRepositoryFactory.Create` 註冊。
 
 ### 4.4 寫入系統事件 Log
 需要讓操作人員在 Web UI 看到的事件，注入 `ISystemEventLog` 並呼叫：
@@ -134,7 +140,7 @@ docker compose up --scale host=3
 await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
 ```
 * 等級：`Info` / `Warn` / `Error`；訊息為純文字（UI 以 `textContent` 顯示，不要放 HTML）。
-* 寫入為 best effort：推送失敗不會拋出例外，不需 try/catch。
+* 事件會推送給開啟中的頁面，並在背景保存。寫入為 best effort：失敗不會拋出例外，不需 try/catch。
 * 高頻事件（例如每次狀態回報）請先去重，參考 `JobControlServiceImplementation` 對 Worker 狀態的處理。
 * 測試中以 `ConfigureTestServices` 換成 `RecordingSystemEventLog`（見 `SystemEventLogTests`）。
 
@@ -145,7 +151,11 @@ await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
 | 測試 | 範圍 |
 |---|---|
 | `FileJobRepositoryTests` | 租約、回收、重試退避、優先序、排程時間、並發去重 |
-| `FileJobRepositoryContractTests` / `OracleJobRepositoryContractTests` | 兩種 Repository 共用的規則：優先序、併發取出、回收與續租、重新入列、查詢與統計；失去租約的執行不得改動任務；API 允許的最大值都能寫入；過長的錯誤訊息會截斷；Oracle 版需設定 `SKIJOB_TEST_ORACLE`（空的**測試** schema 連線字串，會清空 `jobs` 表），未設定則略過 |
+| `FileJobRepositoryContractTests` / `OracleJobRepositoryContractTests` | 兩種 Repository 共用的規則：優先序、併發取出、回收與續租、重新入列、查詢與統計；失去租約的執行不得改動任務；API 允許的最大值都能寫入；過長的錯誤訊息會截斷；Oracle 版需設定 `SKIJOB_TEST_ORACLE`（空的**測試** schema 連線字串，會清空所有任務、排程與事件），未設定則略過 |
+| `FileStoreContractTests` / `OracleStoreContractTests` | 兩種儲存體共用的規則：任務相依（含並行完成與入列）、取消、執行歷史、依類型取出、排程、系統事件 |
+| `JobSchedulerTests` | 週期排程：不重複、略過未完成的、停機後只補一次、時區 |
+| `SystemEventWriterTests` | 事件的背景寫入、失敗重試、停機時寫完 |
+| `JobFeaturesApiTests` / `TrustedProxyTests` | 逾時、相依、取消、排程、事件 API；`X-Forwarded-For` 只採信受信任的代理 |
 | `FileHostCrashTests` / `OracleHostCrashTests` | 強制關閉執行任務中的真實 Host 行程（僅 Host，或連同 Worker），驗證另一個 Host 接手完成，且只扣一次重試 |
 | `WorkerProtocolTests` | 編解碼、非協定行忽略 |
 | `WorkerLoopTests` | 以記憶體 stdin/stdout 驗證完整任務流程、取消、busy 拒絕、未知任務類型失敗、租約遺失時不影響新擁有者 |
@@ -190,5 +200,7 @@ Dependabot 每週更新 NuGet / Actions / Docker。
 * **任務一直回到 Pending**：Worker 當機或超時，查看 `LastError` 與 `RetryCount`；達 `MaxRetries` 後轉 Failed，可用 `/api/jobs/{id}/retry`（原子操作，重設 RetryCount；非 Failed 回 409）。
 * **Worker 無法啟動**：Host 日誌會重複出現 `Worker start failed N time(s) in a row; next attempt in Ns`，原因見前面的 `[worker PID]` 錯誤輸出；排除後會自動恢復，不需重啟 Host。確認 `Host:WorkerPath`；Docker 內請用 `WorkerPath=dotnet`、`WorkerArguments=/app/worker/SkiJobControl.Worker.dll`。`appsettings.json` 的預設路徑指向 Debug 建置，以 Release 建置時請改路徑。
 * **UI 新增的任務一直是 Pending、Host 沒有接**：Console 與 Host 使用了不同的任務檔。兩邊設定同一個 `Repository:JobsFilePath`（`start_system*.bat` 已設定）。
+* **某個任務一直是 Pending**：在 Web UI 點開它。「等待 …」表示相依的任務尚未成功，請重試那個任務或取消這一個；沒有說明則檢查是否有 Host 的 `Host:JobTypes` 包含它的類型。
+* **排程沒有執行**：系統事件 Log 若有 `skipped a run`，表示上一次的任務尚未結束。Cron 依排程的時區計算，預設為 UTC。
 * **Host 日誌 `HealthCheck | SessionAlive=False`**：Host 連不上 Console。確認 Console 已啟動、`Host:ConsoleUrl` 指向 gRPC 埠 5250（不是 5249）、兩邊 API Key 一致。
 * **系統事件 Log 沒有內容**：確認右上角顯示「SignalR 已連線」；API Key 錯誤時 SignalR 會連線失敗。
