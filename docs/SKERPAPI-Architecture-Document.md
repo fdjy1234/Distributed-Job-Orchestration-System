@@ -172,7 +172,7 @@ sequenceDiagram
     participant P as WorkerProcessManager
     participant W as Worker
 
-    loop PollIntervalMs
+    loop Worker 閒置時立即；沒有任務時每 PollIntervalMs
         D->>P: TryReserveIdleWorker()
         D->>R: DequeueJobAsync(nodeId, Lease, JobTypes)
         R-->>D: Job (Processing, LeaseExpireUtc)
@@ -315,3 +315,22 @@ Web UI 另會顯示本機事件，不會保存（SignalR 連線成功/中斷/重
 * 主機恢復後約 10 秒切回，連線會再中斷一次。
 * 切換當下送出的節點指令可能失敗，請重新操作。
 * 負載平衡器本身仍是單點；需要時以兩台搭配虛擬 IP（例如 keepalived），或使用雲端的負載平衡服務。Console 啟用 TLS 時，5249 的 `server` 需加上 `ssl` 與憑證驗證設定。
+
+### 6.2 容量
+以 `SkiJobControl.LoadTest` 實測（用法見開發手冊第 5 節）。測試機為 4 核心，Oracle、Console、所有 Host 與測試工具都在同一台，因此是保守值；正式環境請以相同工具重測。
+
+| 項目 | 結果 |
+|---|---|
+| 極短任務（0 ms），1 個 Host、4 個 Worker | 每秒約 340–410 個；此時測試機的 CPU 已接近用盡，增加 Host 不會更快 |
+| 1 秒任務，每個 Host 8 個 Worker | 1 / 2 / 4 個 Host 為每秒 7.8 / 15.4 / 30.7 個（理論值 8 / 16 / 32） |
+| 佇列累積 1 萬與 10 萬個任務 | 分派速度沒有差別 |
+| 系統閒置時，任務入列到開始執行 | 平均約 `Host:PollIntervalMs` 的一半，最長約等於它（預設 3 秒） |
+| 節點數（模擬 Host，每 2 秒回報） | 2000 個節點：Console 約用 1 個 CPU 核心、335 MB，狀態在 3 ms 內送達瀏覽器（p95） |
+| Web UI | 500 個節點時最長停頓約 0.2 秒 |
+
+估算方式：
+
+* **Worker 數** ≈ 每秒任務數 × 平均執行秒數，再加上尖峰所需的餘裕。
+* 需要更快開始執行時，調低 `Host:PollIntervalMs`；每個閒置的 Host 每次輪詢會查詢資料庫一次。
+* **系統事件的資料量**：Worker 每次換任務都會寫入一筆，每個 Worker 最多每 2 秒一筆。長期滿載的短任務會讓 `system_events` 快速成長（單一 Worker 每天最多約 4 萬筆），必要時調低 `Console:JobRetentionDays`。
+* **File 儲存體**每次操作都讀寫整個檔案，只適合開發：檔案有 2 千個任務時每秒約 50 個，2 萬個任務時只有約 5 個。

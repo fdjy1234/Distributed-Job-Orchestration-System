@@ -43,7 +43,7 @@ dotnet test SkiJobControl.Tests
 | `Host` | `JobTimeoutSeconds` | 300 | 超時殺 Worker 並重排；任務自己的 `timeoutSeconds` 優先。每 `LeaseRenewIntervalSeconds` 檢查一次，實際終止時間可能晚這麼久 |
 | `Host` | `LeaseSeconds` / `LeaseRenewIntervalSeconds` / `ReclaimIntervalSeconds` | 60 / 20 / 30 | 租約機制；續租間隔不得超過租約的一半，否則啟動失敗 |
 | `Host` | `ShutdownDrainSeconds` | 30 | 停機時等待執行中任務完成的秒數；逾時的任務會歸還佇列且不扣重試。Docker `stop_grace_period`、systemd `TimeoutStopSec`、Kubernetes `terminationGracePeriodSeconds` 至少要比此值多 15 秒，否則會被強制關閉 |
-| `Host` | `PollIntervalMs` / `StatusIntervalMs` | 3000 / 2000 | |
+| `Host` | `PollIntervalMs` / `StatusIntervalMs` | 3000 / 2000 | 沒有任務可做時多久查詢一次佇列；Worker 完成任務後會立即取下一個，不受此限 |
 | `Host` | `MetricsPort` | 0 | 提供 Prometheus `/metrics` 的埠，0 為關閉；同一台機器的多個 Host 須使用不同的埠。無法監聽時 Host 啟動失敗 |
 | `Host` | `MetricsHost` | localhost | 監聽的主機名稱，`+` 為所有網路介面。端點不需驗證，請以防火牆限制來源。Windows 上非系統管理員使用 `+` 時，須先執行 `netsh http add urlacl url=http://+:9464/ user=<執行帳號>` |
 | `Repository` | `Provider` | File | `File` 或 `Oracle` |
@@ -119,6 +119,7 @@ docker compose up --scale host=3
 | `SkiJobControl.Worker` | `WorkerLoop`、`Handlers/`(IJobHandler, JobHandlerRegistry, SimulatedWorkHandler, NoopHandler) |
 | `SkiJobControl.Host` | `HostService`、`ConsoleSessionClient`、`JobDispatcher`、`JobMaintenance`、`WorkerProcessManager`、`IWorkerPool`、`NodeControlState`、`HostMetrics`、`Options/`、`Grpc/ApiKeyInterceptor` |
 | `SkiJobControl.Console` | `Program`、`Auth/`、`Controllers/`、`Hubs/`、`Services/`、`Telemetry/`、`Options/`、`wwwroot/index.html` |
+| `SkiJobControl.LoadTest` | 壓力與長時間測試工具，不隨系統部署 |
 | `SkiJobControl.Tests` | xUnit + Moq + FakeTimeProvider + WebApplicationFactory |
 
 ## 4. 開發指引
@@ -182,6 +183,7 @@ CI（`.github/workflows/ci.yml`）在每次 push 到 `master` / `main` 與每個
 * Windows 與 Ubuntu 各跑一次 Release `-warnaserror` 建置與測試，上傳測試結果（`test-results-<os>`）。
 * Ubuntu 上執行 `dotnet list package --vulnerable --include-transitive`，有弱點即失敗。
 * `Oracle tests`：以 `gvenzl/oracle-free` 容器執行 `docs/sql/jobs_oracle.sql`，再執行所有 `Oracle*` 測試；其他工作未設定 `SKIJOB_TEST_ORACLE`，會略過這些測試。
+* Ubuntu 上執行 1 分鐘的 `LoadTest soak`，確認每個任務都剛好執行一次。
 * 建置與測試通過後，執行 `tests/deployment-test.sh`：建置 Docker image、啟動整套 `docker-compose.yml`（1 個 Console、2 個 Host），確認連線與權限、任務執行、Console 重啟後恢復，以及 Host 停止前會完成執行中的任務。
 
 本機執行整套部署測試（Linux / macOS / Git Bash，需要 `docker compose`、`curl`、`jq`，且 5249 與 5250 埠未被使用）。它使用獨立的 compose 專案，結束後自動清除，不會動到既有部署的資料：
@@ -196,6 +198,16 @@ docker exec skijob-oracle healthcheck.sh   # 重複執行到成功為止
 docker exec -i skijob-oracle sqlplus -s skijob/test1234@//localhost/FREEPDB1 < docs/sql/jobs_oracle.sql
 SKIJOB_TEST_ORACLE="User Id=skijob;Password=test1234;Data Source=//localhost:1521/FREEPDB1" dotnet test SkiJobControl.Tests
 ```
+
+**壓力與長時間測試**：`SkiJobControl.LoadTest` 會啟動真實的 Console、Host 與 Worker。預設使用暫存檔；設定 `SKIJOB_LOAD_ORACLE` 則使用該 Oracle 資料庫。**只能使用沒有任何任務的測試資料庫**：工具遇到已有任務的資料庫會拒絕執行，結束時會刪除所有任務。
+```bash
+dotnet build SkiJobControl.slnx -c Release
+dotnet run --project SkiJobControl.LoadTest -c Release --no-build -- throughput --hosts 1,2,4 --work-ms 1000   # 每秒完成的任務數
+dotnet run --project SkiJobControl.LoadTest -c Release --no-build -- latency                                  # 入列到開始、完成的時間
+dotnet run --project SkiJobControl.LoadTest -c Release --no-build -- nodes --count 100,500,1000               # 大量節點連線時的 Console
+dotnet run --project SkiJobControl.LoadTest -c Release --no-build -- soak --minutes 30 --rate 20              # 記憶體變化，以及任務是否剛好執行一次
+```
+不加參數會列出所有選項。目前的測試結果見架構說明書 6.2。
 
 Dependabot 每週更新 NuGet / Actions / Docker。
 
