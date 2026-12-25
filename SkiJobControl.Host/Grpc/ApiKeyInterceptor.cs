@@ -8,9 +8,10 @@ public sealed class ApiKeyInterceptor : Interceptor
 {
     public const string HeaderName = "x-api-key";
 
-    private readonly string? _apiKey;
+    private readonly Func<string?> _apiKey;
 
-    public ApiKeyInterceptor(string? apiKey) => _apiKey = apiKey;
+    /// <param name="apiKey">Asked for every call, so that a new key is used from the next connection on.</param>
+    public ApiKeyInterceptor(Func<string?> apiKey) => _apiKey = apiKey;
 
     public override AsyncDuplexStreamingCall<TRequest, TResponse> AsyncDuplexStreamingCall<TRequest, TResponse>(
         ClientInterceptorContext<TRequest, TResponse> context,
@@ -26,10 +27,11 @@ public sealed class ApiKeyInterceptor : Interceptor
     private ClientInterceptorContext<TRequest, TResponse> WithKey<TRequest, TResponse>(ClientInterceptorContext<TRequest, TResponse> context)
         where TRequest : class where TResponse : class
     {
-        if (string.IsNullOrEmpty(_apiKey)) return context;
+        var apiKey = _apiKey();
+        if (string.IsNullOrEmpty(apiKey)) return context;
 
         var headers = context.Options.Headers ?? new Metadata();
-        headers.Add(HeaderName, _apiKey);
+        headers.Add(HeaderName, apiKey);
         return new ClientInterceptorContext<TRequest, TResponse>(context.Method, context.Host, context.Options.WithHeaders(headers));
     }
 }

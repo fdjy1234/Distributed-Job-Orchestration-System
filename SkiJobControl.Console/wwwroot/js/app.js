@@ -41,7 +41,12 @@
     const connection = new signalR.HubConnectionBuilder()
         .withUrl('/hubs/node', { accessTokenFactory: () => apiKey() })
         // Never give up: when another Console takes over, the page must find it.
-        .withAutomaticReconnect({ nextRetryDelayInMilliseconds: (c) => Math.min(10000, 1000 * 2 ** c.previousRetryCount) })
+        .withAutomaticReconnect({
+            nextRetryDelayInMilliseconds: (c) => {
+                if (c.retryReason && /\b401\b/.test(c.retryReason.message)) setBadge('API Key 已失效，請重新輸入', 'badge-error');
+                return Math.min(10000, 1000 * 2 ** c.previousRetryCount);
+            }
+        })
         .build();
 
     connection.on('UpdateNodeStatus', (status) => {
@@ -56,6 +61,7 @@
     connection.onreconnected(() => {
         setBadge('SignalR 已連線', '');
         appendLog('info', 'SignalR 已重新連線。');
+        applyRole(); // the key may have got another one
         // Whatever happened meanwhile was not pushed to this page.
         for (const id of Object.keys(nodes)) delete nodes[id];
         loadInitialNodes();

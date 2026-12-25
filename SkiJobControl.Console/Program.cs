@@ -22,7 +22,7 @@ builder.Services.AddOptions<ConsoleOptions>()
     .Bind(builder.Configuration.GetSection(ConsoleOptions.SectionName))
     .ValidateDataAnnotations()
     .ValidateOnStart();
-builder.Services.Configure<SecurityOptions>(builder.Configuration.GetSection(SecurityOptions.SectionName));
+builder.Services.AddSingleton<ApiKeys>();
 
 var consoleOptions = builder.Configuration.GetSection(ConsoleOptions.SectionName).Get<ConsoleOptions>() ?? new ConsoleOptions();
 var securityOptions = builder.Configuration.GetSection(SecurityOptions.SectionName).Get<SecurityOptions>() ?? new SecurityOptions();
@@ -139,12 +139,7 @@ builder.Services.AddOpenTelemetry().WithMetrics(metrics => metrics
 
 var app = builder.Build();
 
-if (SecurityStartupValidator.Validate(securityOptions, app.Environment.IsDevelopment()) is { } securityProblem)
-{
-    throw new InvalidOperationException(securityProblem);
-}
-
-if (!securityOptions.IsEnabled)
+if (!app.Services.GetRequiredService<ApiKeys>().IsEnabled) // throws if the configuration is not acceptable
 {
     app.Logger.LogWarning("Neither Security:ApiKey nor Security:Keys is configured. REST, SignalR and gRPC endpoints accept anonymous access. Do not run like this in production.");
 }

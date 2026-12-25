@@ -253,6 +253,7 @@ Web UI 另會顯示本機事件，不會保存（SignalR 連線成功/中斷/重
   * `Host`：只能以 gRPC 連入，不能使用 REST 與 SignalR。
   * 共用的 `Security:ApiKey` 仍有效，擁有全部角色，稽核名稱為 `operator`。要真正區分權限，請移除它。
   * 角色只管 Console；Host 直接存取任務儲存體，其權限由資料庫帳號或檔案權限控制，Key 被拒的 Host 仍會處理任務。
+* Key 由 `ApiKeys` 管理，設定檔變更後立即生效：有錯的內容不會套用；Key 被移除，或換了名稱、角色時，以它建立的 SignalR 與 gRPC 連線會中斷。
 * 比較使用 `FixedTimeEquals`；無效 Key 會以來源 IP 記錄警告。
 * 非 Development 環境未設定 Key（且未明確 `Security:AllowAnonymous=true`）或 Key < 16 字元時拒絕啟動；docker-compose 以 Production 執行，並要求 `SKIJOB_OPERATOR_KEY`（網頁與 API）與 `SKIJOB_HOST_KEY`（Host 連線）。
 * Query string `access_token` 只接受於 `/hubs/*`（瀏覽器 WebSocket 無法帶標頭），避免 Key 出現在 REST 存取日誌。

@@ -35,7 +35,7 @@
 
 1. 下載壓縮檔，以 `SHA256SUMS` 核對（Windows：`Get-FileHash`；Linux：`sha256sum -c --ignore-missing SHA256SUMS`）。
 2. 每個版本解壓到自己的資料夾，例如 `C:\SkiJob\skijobcontrol-1.2.3-win-x64`。不要覆蓋舊版的資料夾，退回時會用到。
-3. 將設定寫在 `console\appsettings.Production.json` 與 `host\appsettings.Production.json`（範例在 `docs\config\`，其中的 `Host:WorkerPath` 已填好，不用修改）。不要修改 `appsettings.json`。檔案含有 Key，請限制讀取權限。
+3. 將設定寫在 `console\appsettings.Production.json` 與 `host\appsettings.Production.json`（範例在 `docs\config\`，其中的 `Host:WorkerPath` 已填好，不用修改）。不要修改 `appsettings.json`。檔案含有 Key，請限制讀取權限。之後更換 Key 不用重新啟動，見開發人員手冊 2.6。
 4. 在資料庫執行 `docs/sql/jobs_oracle.sql`。
 5. 啟動。目前目錄必須是程式所在的資料夾，否則 Console 找不到網頁檔案：
    ```bat
