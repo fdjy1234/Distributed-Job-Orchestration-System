@@ -25,6 +25,6 @@ Worth driving: the Web UI (enter the key, 套用, 產生模擬 Job, Pause / Scal
 
 Gotchas
 - `/api` allows 300 requests a minute per IP, then answers 429.
-- Host metrics on `localhost` answer 404 for `http://127.0.0.1:<port>`.
+- A Host whose metrics were scraped waits up to 20 s for another scrape before it exits.
 - Queue metrics are sampled every 15 s.
 - Alert expressions: run `prom/prometheus` with `--network host` and look at `/api/v1/rules`.

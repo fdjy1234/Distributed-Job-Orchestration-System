@@ -59,9 +59,16 @@ public sealed class SkiHostOptions : IValidatableObject
     [Range(0, 65535)]
     public int MetricsPort { get; set; }
 
-    /// <summary>Host name to serve metrics on; <c>+</c> means every network interface.</summary>
+    /// <summary>Address or host name to serve metrics on; <c>+</c> means every network interface.</summary>
     [Required]
     public string MetricsHost { get; set; } = "localhost";
+
+    /// <summary>
+    /// How long a stopping Host stays for Prometheus to fetch what was counted since its last scrape, at most.
+    /// Must be longer than the scrape interval. A Host that nobody scrapes, or without news, does not wait.
+    /// </summary>
+    [Range(0, 300)]
+    public int MetricsFinalScrapeSeconds { get; set; } = 20;
 
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {

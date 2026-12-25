@@ -43,7 +43,7 @@ services:
       Repository__JobsFilePath: /data/jobs.json
     volumes:
       - jobs-data:/data
-    stop_grace_period: 50s   # ShutdownDrainSeconds + 15s, plus a margin
+    stop_grace_period: 70s   # ShutdownDrainSeconds + MetricsFinalScrapeSeconds (20 by default) + 15s, plus a margin
     deploy:
       replicas: 1   # scale with: docker compose up --scale host=3
 

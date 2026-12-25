@@ -96,7 +96,7 @@ graph TB
 | `WorkerProcessManager` (`IWorkerPool`) | 行程池：啟動/補足/縮減、解析 Worker JSON 訊息、`KillWorker`、`KillTimedOutWorkers`、`Scale`；事件 `WorkerLostJob`、`JobCompleted` |
 | `NodeControlState` | Pause / Resume / Drain 旗標 |
 | `HostService` | 組合上述迴圈；以 Channel 佇列處理 Worker 事件（無 fire-and-forget）；每 10 秒輸出 `HealthCheck` 日誌 |
-| `HostMetrics` | Meter `SkiJobControl.Host`（jobs.dispatched/completed/lost、leases.reclaimed、commands.received、job.duration、pool.size/active），設定 `Host:MetricsPort` 後以 `/metrics` 匯出 |
+| `HostMetrics` | Meter `SkiJobControl.Host`（jobs.dispatched/completed/lost、leases.reclaimed、commands.received、job.duration、pool.size/active），設定 `Host:MetricsPort` 後由 `MetricsServer` 以 `/metrics` 匯出 |
 
 #### Host 健康檢查遙測 (每 10 秒)
 Host 會固定輸出 `HealthCheck` 日誌（`HostService` 讀取 `ConsoleSessionClient.GetHealth()` 與 Worker 池快照），以便快速判斷節點是否仍與 Console 維持可用的 gRPC session。範例：
@@ -269,7 +269,7 @@ Web UI 另會顯示本機事件，不會保存（SignalR 連線成功/中斷/重
 ## 5. 可觀測性
 * `GET /health`（匿名）：含 `ClusterHealthCheck`；無節點連線為 Degraded、Repository 無法存取為 Unhealthy，否則 Healthy（回報已連線節點數）。
 * Console `GET /metrics`（匿名）：Prometheus 格式，含 ASP.NET Core 與 `SkiJobControl.Console` Meter。
-* Host `GET /metrics`（匿名）：設定 `Host:MetricsPort` 後啟用，含 `SkiJobControl.Host` Meter；停機等待任務期間仍可抓取。未啟用時可用 `dotnet-counters`。
+* Host `GET /metrics`（匿名）：設定 `Host:MetricsPort` 後啟用，含 `SkiJobControl.Host` Meter；停機等待任務期間仍可抓取，任務結束後最多再等 `Host:MetricsFinalScrapeSeconds` 秒，讓最後的計數（例如 `released`）被抓取。未啟用時可用 `dotnet-counters`。
 
 | 指標（Prometheus 名稱） | 來源 | 說明 |
 |---|---|---|

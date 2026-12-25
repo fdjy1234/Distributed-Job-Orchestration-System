@@ -5,10 +5,13 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using SkiJobControl.Console.Telemetry;
 using SkiJobControl.Core.Models;
 using SkiJobControl.Core.Repositories;
+using SkiJobControl.Host;
+using SkiJobControl.Host.Options;
 using SkiJobControl.Worker.Handlers;
 
 namespace SkiJobControl.Tests;
@@ -68,12 +71,12 @@ public sealed class HostMetricsEndpointTests : IDisposable
     private HostProcess? _host;
 
     [Theory]
-    [InlineData("localhost")]
-    [InlineData("+")] // every interface
-    public async Task RealHost_ServesItsMetrics_IncludingJobDuration(string metricsHost)
+    [InlineData("localhost", "localhost")]
+    [InlineData("localhost", "127.0.0.1")]
+    [InlineData("127.0.0.1", "127.0.0.1")]
+    [InlineData("+", "127.0.0.1")] // every interface
+    public async Task RealHost_ServesItsMetrics_IncludingJobDuration(string metricsHost, string requested)
     {
-        if (metricsHost == "+" && OperatingSystem.IsWindows()) return; // needs administrator rights or a URL reservation
-
         var file = Path.Combine(_dir, "jobs.json");
         await new FileJobRepository(file, seedSampleJobs: false).EnqueueJobAsync(new Job { JobId = "J", JobType = "sync", Payload = "{}" });
         var port = FreePort();
@@ -99,7 +102,7 @@ public sealed class HostMetricsEndpointTests : IDisposable
             Assert.False(_host.HasCrashed, _host.Log);
             Assert.True(DateTime.UtcNow < deadline, metrics + "\n" + _host.Log);
             await Task.Delay(400);
-            try { metrics = await http.GetStringAsync($"http://localhost:{port}/metrics"); }
+            try { metrics = await http.GetStringAsync($"http://{requested}:{port}/metrics"); }
             catch (HttpRequestException) { /* not listening yet */ }
         }
 
@@ -115,7 +118,7 @@ public sealed class HostMetricsEndpointTests : IDisposable
         Assert.Equal("0", PrometheusText.Value(metrics, "skijob_leases_reclaimed_total"));
     }
 
-    private static int FreePort()
+    internal static int FreePort()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -127,6 +130,81 @@ public sealed class HostMetricsEndpointTests : IDisposable
         _host?.Dispose();
         try { Directory.Delete(_dir, recursive: true); }
         catch (IOException) { /* a killed process may still be releasing its files on Windows */ }
+    }
+}
+
+/// <summary>What a stopping Host counts last, e.g. the jobs it returned to the queue, is lost unless Prometheus comes by once more.</summary>
+[Collection(nameof(ConsoleQueueMetricsTests))]
+public sealed class MetricsServerTests : IAsyncDisposable
+{
+    private readonly HostMetrics _metrics = new(Mock.Of<IWorkerPool>(p => p.GetPoolSnapshot() == Array.Empty<WorkerSnapshot>()));
+    private readonly HttpClient _http = new();
+    private readonly string _url;
+    private readonly SkiHostOptions _options;
+    private readonly MetricsServer _server;
+
+    public MetricsServerTests()
+    {
+        _options = new SkiHostOptions { MetricsPort = HostMetricsEndpointTests.FreePort(), MetricsFinalScrapeSeconds = 30 };
+        _url = $"http://localhost:{_options.MetricsPort}/metrics";
+        _server = new MetricsServer(Microsoft.Extensions.Options.Options.Create(_options), _metrics, NullLoggerFactory.Instance);
+    }
+
+    private void CountRelease() => _metrics.JobsCompleted.Add(1, new KeyValuePair<string, object?>("result", "released"));
+
+    private Task StopAsync() => _server.StopAsync(CancellationToken.None);
+
+    [Fact]
+    public async Task Stop_WaitsUntilTheLastValuesAreScraped()
+    {
+        await _server.StartAsync(CancellationToken.None);
+        await _http.GetStringAsync(_url);
+        CountRelease();
+
+        var stop = StopAsync();
+        await Task.Delay(300);
+        Assert.False(stop.IsCompleted);
+        var metrics = await _http.GetStringAsync(_url);
+
+        Assert.Equal("1", PrometheusText.Value(metrics, "skijob_jobs_completed_total", "result=\"released\""));
+        await stop.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task Stop_DoesNotWait_WhenEverythingHasBeenScraped()
+    {
+        await _server.StartAsync(CancellationToken.None);
+        CountRelease();
+        await _http.GetStringAsync(_url);
+
+        await StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task Stop_DoesNotWait_WhenNobodyScrapes()
+    {
+        await _server.StartAsync(CancellationToken.None);
+        CountRelease();
+
+        await StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task Stop_GivesUp_WhenNobodyComesBack()
+    {
+        _options.MetricsFinalScrapeSeconds = 1;
+        await _server.StartAsync(CancellationToken.None);
+        await _http.GetStringAsync(_url);
+        CountRelease();
+
+        await StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _server.DisposeAsync();
+        _http.Dispose();
+        _metrics.Dispose();
     }
 }
 

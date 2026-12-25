@@ -51,5 +51,7 @@ public sealed class HostMetrics : IDisposable
         if (duration is { } d) JobDurationSeconds.Record(d.TotalSeconds, new KeyValuePair<string, object?>("result", result));
     }
 
+    public bool Owns(Instrument instrument) => ReferenceEquals(instrument.Meter, _meter);
+
     public void Dispose() => _meter.Dispose();
 }
