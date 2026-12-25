@@ -1,0 +1,81 @@
+name: Release
+
+# Actions > Release > Run workflow. Tests master like CI does, then publishes exactly what was tested:
+# the archives on a GitHub release with the tag v<version>, and the Docker images on ghcr.io.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version, e.g. 1.2.3 or 1.3.0-rc.1
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release # one after the other
+
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # with the tags
+
+      - name: Only new versions, and only from master
+        run: |
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]] || { echo "::error::Not a version like 1.2.3 or 1.3.0-rc.1"; exit 1; }
+          [ "$GITHUB_REF" = refs/heads/master ] || { echo "::error::Releases are made from master"; exit 1; }
+          ! git rev-parse -q --verify "refs/tags/v$VERSION" || { echo "::error::Version $VERSION has been released already"; exit 1; }
+
+  ci:
+    needs: check
+    uses: ./.github/workflows/ci.yml
+    with:
+      version: ${{ inputs.version }}
+
+  publish:
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # the tag and the release
+      packages: write # the images
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: dist
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: images
+
+      - name: Write the release notes
+        run: scripts/release-notes.sh "$VERSION" > notes.md && cat notes.md
+
+      - name: Publish the images
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker load -i images.tar.gz
+          docker push "ghcr.io/fdjy1234/skijobcontrol-console:$VERSION"
+          docker push "ghcr.io/fdjy1234/skijobcontrol-host:$VERSION"
+
+      - name: Publish the release
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS)
+          options=()
+          [[ "$VERSION" != *-* ]] || options+=(--prerelease)
+          gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" --title "v$VERSION" --notes-file notes.md --generate-notes "${options[@]}"

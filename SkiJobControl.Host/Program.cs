@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Options;
 using OpenTelemetry.Metrics;
+using SkiJobControl.Core;
 using SkiJobControl.Core.Repositories;
 using SkiJobControl.Host;
 using SkiJobControl.Host.Grpc;
@@ -69,6 +70,7 @@ builder.Services.AddGrpcClient<JobControlService.JobControlServiceClient>((sp, o
 builder.Services.AddHostedService<HostService>();
 
 var host = builder.Build();
+host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("SkiJobControl.Host").LogInformation("SkiJobControl Host {Version}", AppVersion.Current);
 host.Run();
 
 static string ResolveWorkerPath(string workerPath)

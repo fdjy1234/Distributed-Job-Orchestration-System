@@ -184,6 +184,7 @@ CI（`.github/workflows/ci.yml`）在每次 push 到 `master` / `main` 與每個
 * Ubuntu 上執行 `dotnet list package --vulnerable --include-transitive`，有弱點即失敗。
 * `Oracle tests`：以 `gvenzl/oracle-free` 容器執行 `docs/sql/jobs_oracle.sql`，再執行所有 `Oracle*` 測試；其他工作未設定 `SKIJOB_TEST_ORACLE`，會略過這些測試。之後執行 `tests/backup-test.sh`，實際備份並還原一次。
 * Ubuntu 上執行 1 分鐘的 `LoadTest soak`，確認每個任務都剛好執行一次。
+* 另外製作 Windows 與 Linux 的安裝檔，在兩種系統上解壓、啟動並執行一個任務（`tests/package-test.sh`）。發布流程（`release.yml`）使用同一套測試，見[發布、升級與退回](SKERPAPI-Release-and-Upgrade.md)。
 * 建置與測試通過後，執行 `tests/deployment-test.sh`：建置 Docker image、啟動整套 `docker-compose.yml`（1 個 Console、2 個 Host），確認連線與權限、任務執行、Console 重啟後恢復，以及 Host 停止前會完成執行中的任務。
 
 本機執行整套部署測試（Linux / macOS / Git Bash，需要 `docker compose`、`curl`、`jq`，且 5249 與 5250 埠未被使用）。它使用獨立的 compose 專案，結束後自動清除，不會動到既有部署的資料：

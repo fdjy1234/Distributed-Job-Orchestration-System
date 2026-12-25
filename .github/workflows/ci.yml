@@ -5,17 +5,23 @@ on:
     branches: [main, master]
   pull_request:
   workflow_dispatch:
+  workflow_call: # by release.yml, which publishes the packages and images tested here
+    inputs:
+      version:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
+  SKIJOB_VERSION: ${{ inputs.version || '0.0.0-ci' }}
 
 jobs:
   build-test:
@@ -125,3 +131,59 @@ jobs:
       - uses: actions/checkout@v7
       - name: Build the images and test the whole deployment
         run: tests/deployment-test.sh
+
+      - name: Keep the images for the release
+        if: inputs.version
+        run: docker save "ghcr.io/fdjy1234/skijobcontrol-console:$SKIJOB_VERSION" "ghcr.io/fdjy1234/skijobcontrol-host:$SKIJOB_VERSION" | gzip > images.tar.gz
+
+      - uses: actions/upload-artifact@v7
+        if: inputs.version
+        with:
+          name: images
+          path: images.tar.gz
+          retention-days: 7
+
+  package:
+    name: Package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '11.0.x'
+
+      - run: scripts/package.sh "$SKIJOB_VERSION"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: dist
+          retention-days: 7
+
+  package-test:
+    name: Test the package (${{ matrix.os }})
+    needs: package
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '11.0.x'
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: dist
+
+      - run: tests/package-test.sh dist/skijobcontrol-"$SKIJOB_VERSION"-${{ runner.os == 'Windows' && 'win-x64.zip' || 'linux-x64.tar.gz' }} "$SKIJOB_VERSION"

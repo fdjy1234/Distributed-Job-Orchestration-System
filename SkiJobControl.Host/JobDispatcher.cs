@@ -1,6 +1,6 @@
-using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using SkiJobControl.Core;
 using SkiJobControl.Core.Models;
 using SkiJobControl.Core.Repositories;
 using SkiJobControl.Host.Options;
@@ -114,10 +114,9 @@ public sealed class NodeIdentity
             ? Environment.MachineName + "_" + Guid.NewGuid().ToString("N")[..8]
             : options.Value.NodeId;
         HostName = Environment.MachineName;
-        Version = FileVersionInfo.GetVersionInfo(typeof(NodeIdentity).Assembly.Location).ProductVersion ?? "dev";
     }
 
     public string NodeId { get; }
     public string HostName { get; }
-    public string Version { get; }
+    public string Version { get; } = AppVersion.Current;
 }

@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Mvc.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using SkiJobControl.Core;
 using SkiJobControl.Console.Auth;
 using SkiJobControl.Console.Options;
 using SkiJobControl.Console.Services;
@@ -89,6 +90,7 @@ public class RoleTests : IClassFixture<RolesConsoleApiFactory>
     {
         var me = await Client(key).GetFromJsonAsync<JsonElement>("/api/auth/me");
         Assert.Equal((name, canOperate), (me.GetProperty("name").GetString(), me.GetProperty("canOperate").GetBoolean()));
+        Assert.Equal(AppVersion.Current, me.GetProperty("version").GetString());
     }
 
     [Fact]

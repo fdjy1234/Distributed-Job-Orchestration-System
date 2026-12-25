@@ -1,0 +1,10 @@
+# Runs the images of a release instead of building them from source:
+#   docker compose -f docker-compose.yml -f docker-compose.release.yml up -d
+# Set SKIJOB_VERSION (e.g. 1.2.3) in the .env file. To go back to an older release, change it and run the command again.
+services:
+  console:
+    image: ghcr.io/fdjy1234/skijobcontrol-console:${SKIJOB_VERSION:?Set SKIJOB_VERSION to a release, e.g. 1.2.3}
+    build: !reset null
+  host:
+    image: ghcr.io/fdjy1234/skijobcontrol-host:${SKIJOB_VERSION}
+    build: !reset null

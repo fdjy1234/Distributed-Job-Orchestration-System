@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Options;
 using OpenTelemetry.Metrics;
+using SkiJobControl.Core;
 using SkiJobControl.Console.Auth;
 using SkiJobControl.Console.Hubs;
 using SkiJobControl.Console.Middleware;
@@ -192,9 +193,11 @@ app.MapGet("/api/auth/check", () => Results.NoContent()).RequireAuthorization();
 app.MapGet("/api/auth/me", (HttpContext ctx) => Results.Ok(new
 {
     name = ctx.User.Identity?.Name,
-    canOperate = ctx.User.IsInRole(nameof(ApiKeyRole.Operator))
+    canOperate = ctx.User.IsInRole(nameof(ApiKeyRole.Operator)),
+    version = AppVersion.Current
 })).RequireAuthorization();
 
+app.Logger.LogInformation("SkiJobControl Console {Version}", AppVersion.Current);
 app.Run();
 
 // Exposed for WebApplicationFactory-based integration tests.

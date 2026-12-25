@@ -306,6 +306,8 @@ Web UI 另會顯示本機事件，不會保存（SignalR 連線成功/中斷/重
 * **Windows 本機 Demo**：`start_system.bat`（1 Host）/ `start_system_2hosts.bat`（2 Host）。以 Development 執行（不需 API Key、啟用 Swagger），Console 與所有 Host 透過 `Repository__JobsFilePath` 共用 `shared\jobs_mock.json`（不納入版控）；Host 的 `WorkerPath` 取自 `appsettings.json`（`..\SkiJobControl.Worker\bin\Debug\net11.0\SkiJobControl.Worker.exe`）。
 * **Docker**：`docker compose up --build`；`docker compose up --scale host=3`。生產環境請改用 Oracle Repository（File Repository 僅適用單機共用磁碟）。
 
+安裝檔、Docker image、升級與退回舊版見[發布、升級與退回](SKERPAPI-Release-and-Upgrade.md)。
+
 備份、還原與演練步驟見[備份與還原](SKERPAPI-Backup-and-Restore.md)。
 
 ### 6.1 Console 備援

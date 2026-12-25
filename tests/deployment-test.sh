@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Starts the whole docker-compose.yml, runs jobs through it and stops it again.
+# The images run under the names of a release (docker-compose.release.yml), so that the release workflow can publish what was tested here.
 #
 #   tests/deployment-test.sh              build the images first
 #   SKIP_BUILD=1 tests/deployment-test.sh use the images of the previous run
@@ -11,6 +12,7 @@ cd "$(dirname "$0")/.."
 
 export COMPOSE_PROJECT_NAME=skijob-deployment-test
 export COMPOSE_FILE=docker-compose.yml
+export SKIJOB_VERSION=${SKIJOB_VERSION:-0.0.0-test}
 SKIJOB_OPERATOR_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 SKIJOB_HOST_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 export SKIJOB_OPERATOR_KEY SKIJOB_HOST_KEY
@@ -52,9 +54,16 @@ enqueue() { api /api/jobs -H 'Content-Type: application/json' -d "{\"jobId\":\"$
 host_metrics() { docker compose exec -T console curl -fsS -m 5 http://host:9464/metrics 2>/dev/null | grep -q '^skijob'; }
 
 docker compose down -v --timeout 5 >/dev/null 2>&1 || true # left over from an interrupted run
-[ -n "${SKIP_BUILD:-}" ] || docker compose build
-docker compose up -d --no-build --wait --wait-timeout 90 --scale host=2
+if [ -z "${SKIP_BUILD:-}" ]; then
+  docker compose build
+  for name in console host; do docker tag "$COMPOSE_PROJECT_NAME-$name" "ghcr.io/fdjy1234/skijobcontrol-$name:$SKIJOB_VERSION"; done
+fi
+export COMPOSE_FILE=docker-compose.yml:docker-compose.release.yml
+docker compose up -d --no-build --pull never --wait --wait-timeout 90 --scale host=2
 wait_for 30 "both Hosts connected with the Host key" nodes_connected 2
+versions=$({ api /api/auth/me | jq -r .version; api /api/control/nodes | jq -r '.[].version'; } | sort | uniq -c | xargs)
+[ "$versions" = "3 $SKIJOB_VERSION" ] || fail "expected the Console and both Hosts to report $SKIJOB_VERSION, got: $versions"
+echo "ok: the Console and both Hosts report version $SKIJOB_VERSION"
 
 expect_code 401 "" /api/jobs "no key is refused"
 expect_code 403 "$SKIJOB_HOST_KEY" /api/jobs "the Host key cannot use the API"
