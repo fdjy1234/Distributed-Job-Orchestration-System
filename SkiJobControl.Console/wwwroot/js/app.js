@@ -46,11 +46,11 @@
 
     connection.on('UpdateNodeStatus', (status) => {
         nodes[status.nodeId] = status;
-        renderNodes();
+        scheduleRender(renderNodes);
     });
     connection.on('NodeDisconnected', (nodeId) => {
         delete nodes[nodeId];
-        renderNodes();
+        scheduleRender(renderNodes);
     });
     connection.on('AppendSystemLog', (e) => appendLog(e.level, e.message, e.timestamp));
     connection.onreconnected(() => {
@@ -67,10 +67,32 @@
         appendLog('warn', 'SignalR 連線中斷，重新連線中...');
     });
 
+    // Nodes report, and events arrive, far more often than anyone can read. Drawing everything each time would freeze the page,
+    // so what changed is collected, and at least four times as long as drawing took is left for everything else.
+    const changed = new Set();
+    let renderTimer = null;
+    let renderPause = 100;
+    function scheduleRender(draw) {
+        changed.add(draw);
+        renderTimer ??= setTimeout(() => {
+            const start = performance.now();
+            for (const f of [...changed]) { changed.delete(f); f(); }
+            // Measured up to the next frame: layout and painting can take longer than building the HTML.
+            requestAnimationFrame(() => setTimeout(() => {
+                renderPause = Math.min(5000, Math.max(100, 4 * (performance.now() - start)));
+                renderTimer = null;
+                if (changed.size > 0) scheduleRender([...changed][0]);
+            }));
+        }, renderPause);
+    }
+
     // System event log. Rows are built with textContent: messages carry node/job ids reported by Hosts.
     const systemLog = document.getElementById('system-log');
     const MAX_LOGS = 300;
     let logs = []; // newest first
+    let newLogs = []; // not shown yet
+    const logTime = new Intl.DateTimeFormat('zh-TW', { hour12: false, timeStyle: 'medium' }); // creating one per row is slow
+    const logDateTime = new Intl.DateTimeFormat('zh-TW', { hour12: false, dateStyle: 'short', timeStyle: 'medium' });
     const logEntry = (level, message, timestamp) => ({
         level: ['info', 'warn', 'error'].includes(String(level).toLowerCase()) ? String(level).toLowerCase() : 'info',
         message: String(message ?? ''),
@@ -79,15 +101,21 @@
     const appendLog = (level, message, timestamp) => addLogs([logEntry(level, message, timestamp)]);
 
     function addLogs(entries) {
+        newLogs = newLogs.concat(entries).slice(-2 * MAX_LOGS); // a hidden page does not draw
+        scheduleRender(renderLogs);
+    }
+
+    function renderLogs() {
         // An event can arrive twice: pushed, and read from the store.
         const known = new Set(logs.map(l => l.time + l.message));
-        logs = logs.concat(entries.filter(l => !known.has(l.time + l.message))).sort((a, b) => b.time - a.time).slice(0, MAX_LOGS);
+        logs = logs.concat(newLogs.filter(l => !known.has(l.time + l.message) && known.add(l.time + l.message))).sort((a, b) => b.time - a.time).slice(0, MAX_LOGS);
+        newLogs = [];
         const today = new Date().toDateString();
         systemLog.replaceChildren(...logs.map(l => {
             const at = new Date(l.time);
             const time = document.createElement('span');
             time.className = 'log-time';
-            time.textContent = `[${at.toDateString() === today ? at.toLocaleTimeString('zh-TW', { hour12: false }) : at.toLocaleString('zh-TW', { hour12: false })}]`;
+            time.textContent = `[${at.toDateString() === today ? logTime.format(at) : logDateTime.format(at)}]`;
             const lvl = document.createElement('span');
             lvl.className = 'log-level-' + l.level;
             lvl.textContent = `[${l.level.toUpperCase()}]`;
@@ -505,5 +533,5 @@
     setInterval(whileVisible(refreshJobs), 5000);
     setInterval(whileVisible(refreshSchedules), 30000);
     document.addEventListener('visibilitychange', whileVisible(() => { refreshStats(); refreshJobs(); refreshSchedules(); }));
-    setInterval(renderNodes, 1000); // refresh elapsed timers
+    setInterval(() => scheduleRender(renderNodes), 1000); // refresh elapsed timers
 })();

@@ -40,6 +40,7 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
 
     public event Action<WorkerLostJob>? WorkerLostJob;
     public event Action<WorkerJobResult>? JobCompleted;
+    public event Action? WorkerIdle;
     public event Action? PoolChanged;
 
     public WorkerProcessManager(WorkerLaunchOptions launch, int minPoolSize, ILogger<WorkerProcessManager> logger, TimeProvider? timeProvider = null)
@@ -227,6 +228,7 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
     private void HandleWorkerMessage(WorkerProcessInfo info, WorkerMessage message)
     {
         WorkerJobResult? completed = null;
+        var idle = false;
         lock (_lock)
         {
             switch (message.Type)
@@ -236,6 +238,7 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
                     _startFailures = 0;
                     // Scale may already have asked it to exit
                     if (info.Status == StatusStarting) info.Status = StatusIdle;
+                    idle = true;
                     break;
 
                 case WorkerProtocol.MsgJobStarted when message.JobId is not null:
@@ -261,6 +264,7 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
                         info.JobStartedUtc = null;
                         info.Progress = 0;
                         info.Status = StatusIdle;
+                        idle = true;
                     }
                     else if (message.JobId is not null)
                     {
@@ -276,6 +280,7 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
         }
 
         if (completed is not null) JobCompleted?.Invoke(completed);
+        if (idle) WorkerIdle?.Invoke();
     }
 
     public int? TryReserveIdleWorker()
