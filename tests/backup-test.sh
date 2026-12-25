@@ -61,6 +61,14 @@ END;
 COMMIT;
 SQL
 
+# Oracle finds the state at a time only to about 3 seconds, so an export started right away can miss what was just committed.
+for _ in $(seq 60); do
+  visible=$(echo "SELECT COUNT(*) FROM jobs AS OF TIMESTAMP SYSTIMESTAMP;" | sql "$FROM/$PASSWORD" 2>&1 | xargs) || visible=
+  [ "$visible" = 6 ] && break
+  sleep 0.5
+done
+[ "$visible" = 6 ] || fail "the rows to back up do not become visible at SYSTIMESTAMP"
+
 # pump <file for its output> <expdp or impdp> <arguments...>
 pump() { local log=$1; shift; docker exec "$CONTAINER" "$@" >"$log" 2>&1 || { cat "$log"; fail "$1"; }; }
 log=$(mktemp)
