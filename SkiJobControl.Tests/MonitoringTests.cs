@@ -108,6 +108,11 @@ public sealed class HostMetricsEndpointTests : IDisposable
         Assert.Equal("0", PrometheusText.Value(metrics, "skijob_job_duration_seconds_bucket", "le=\"0.5\""));
         Assert.Equal("1", PrometheusText.Value(metrics, "skijob_jobs_dispatched_total"));
         Assert.Equal("1", PrometheusText.Value(metrics, "skijob_pool_size"));
+        // Prometheus only sees the first failure as an increase if the counter was there before, at zero.
+        Assert.Equal("0", PrometheusText.Value(metrics, "skijob_jobs_completed_total", "result=\"failed\""));
+        Assert.Equal("0", PrometheusText.Value(metrics, "skijob_jobs_lost_total", "reason=\"ProcessExited\""));
+        Assert.Equal("0", PrometheusText.Value(metrics, "skijob_jobs_lost_total", "reason=\"JobTimeout\""));
+        Assert.Equal("0", PrometheusText.Value(metrics, "skijob_leases_reclaimed_total"));
     }
 
     private static int FreePort()

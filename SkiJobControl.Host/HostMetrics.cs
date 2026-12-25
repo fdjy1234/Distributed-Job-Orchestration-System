@@ -34,6 +34,18 @@ public sealed class HostMetrics : IDisposable
         _meter.CreateObservableGauge("skijob.pool.active", () => pool.GetPoolSnapshot().Count(w => w.IsBusy), description: "Workers currently busy");
     }
 
+    /// <summary>
+    /// Reports the counters used for alerts as zero. Prometheus cannot see an increase in a counter that first appears as 1,
+    /// so the first failure would go unnoticed. Must be called once the exporter is running; earlier values are not collected.
+    /// </summary>
+    public void ReportZeros()
+    {
+        foreach (var result in new[] { "success", "failed", "released" }) JobsCompleted.Add(0, new KeyValuePair<string, object?>("result", result));
+        foreach (var reason in Enum.GetNames<WorkerLossReason>()) JobsLost.Add(0, new KeyValuePair<string, object?>("reason", reason));
+        JobsDispatched.Add(0);
+        LeasesReclaimed.Add(0);
+    }
+
     public void RecordDuration(TimeSpan? duration, string result)
     {
         if (duration is { } d) JobDurationSeconds.Record(d.TotalSeconds, new KeyValuePair<string, object?>("result", result));

@@ -48,6 +48,7 @@ public sealed class HostService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        _metrics.ReportZeros();
         _processManager.WorkerLostJob += lost => Enqueue(ct => HandleLostJobAsync(lost, ct));
         _processManager.JobCompleted += result => Enqueue(_ =>
         {

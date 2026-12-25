@@ -261,7 +261,9 @@ Web UI 另會寫入本機事件（SignalR 連線成功/中斷/重連、產生 Jo
 | 讀不到佇列，或 Console 停止 | `absent(skijob_queue_jobs)` |
 | 沒有 Host 連線 | `skijob_console_nodes_connected == 0` |
 | 失敗率過高 | `sum(rate(skijob_jobs_completed_total{result="failed"}[10m])) / sum(rate(skijob_jobs_completed_total[10m])) > 0.1` |
-| Worker 或 Host 異常中斷 | `increase(skijob_leases_reclaimed_total[10m]) > 0 or increase(skijob_jobs_lost_total[10m]) > 0` |
+| Worker 或 Host 異常中斷 | `increase(skijob_leases_reclaimed_total[10m]) > 0 or increase(skijob_jobs_lost_total{reason!="OperatorTerminated",reason!="HostStopping"}[10m]) > 0` |
+
+前四項請加上持續時間（例如 `for: 2m`），避免 Console 或 Prometheus 重新啟動時短暫誤報。最後一項不需要。Host 啟動時會先將這些計數回報為 0，第一次中斷才看得出增加；若中斷發生在 Prometheus 首次抓取之前，則不會觸發。
 * 全程 `ILogger` 結構化日誌；Host 每 10 秒輸出 `HealthCheck`（見 2.2）。
 * Web UI 系統事件 Log：給操作人員看的即時事件（見 3.5），不取代伺服器日誌。
 
