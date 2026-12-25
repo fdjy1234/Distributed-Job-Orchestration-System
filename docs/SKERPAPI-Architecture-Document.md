@@ -254,7 +254,7 @@ Web UI 另會顯示本機事件，不會保存（SignalR 連線成功/中斷/重
   * 共用的 `Security:ApiKey` 仍有效，擁有全部角色，稽核名稱為 `operator`。要真正區分權限，請移除它。
   * 角色只管 Console；Host 直接存取任務儲存體，其權限由資料庫帳號或檔案權限控制，Key 被拒的 Host 仍會處理任務。
 * 比較使用 `FixedTimeEquals`；無效 Key 會以來源 IP 記錄警告。
-* 非 Development 環境未設定 Key（且未明確 `Security:AllowAnonymous=true`）或 Key < 16 字元時拒絕啟動；docker-compose 以 Production 執行並強制 `SKIJOB_API_KEY`。
+* 非 Development 環境未設定 Key（且未明確 `Security:AllowAnonymous=true`）或 Key < 16 字元時拒絕啟動；docker-compose 以 Production 執行，並要求 `SKIJOB_OPERATOR_KEY`（網頁與 API）與 `SKIJOB_HOST_KEY`（Host 連線）。
 * Query string `access_token` 只接受於 `/hubs/*`（瀏覽器 WebSocket 無法帶標頭），避免 Key 出現在 REST 存取日誌。
 * `/api/*` 依來源 IP 固定視窗限流（`Security:RateLimitPerMinute`，429），經過負載平衡器時以 `Console:TrustedProxies` 還原來源 IP；限流在驗證之前以抵擋暴力猜測。
 * 輸入驗證：JobId / NodeId 限 `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`；JobType 必填、≤64；Payload ≤64KB 且須為合法 JSON；Priority ±1000；MaxRetries 0–20；TimeoutSeconds 1–86400；排程名稱 ≤100 字元，Cron 與時區無效時回 400。`LastError` 超過 2000 bytes（UTF-8）時截斷。gRPC 非法 NodeId 回 `InvalidArgument`。錯誤一律為 RFC 7807 ProblemDetails。

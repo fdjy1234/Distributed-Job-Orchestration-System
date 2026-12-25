@@ -90,11 +90,15 @@ cd SkiJobControl.Host && dotnet run
 
 ### 2.4 Docker
 ```bash
-# compose 以 Production 執行，未設定 SKIJOB_API_KEY 會拒絕啟動
-echo "SKIJOB_API_KEY=$(openssl rand -hex 24)" > .env
+# compose 以 Production 執行，未設定這兩把 Key 會拒絕啟動；網頁使用 SKIJOB_OPERATOR_KEY
+echo "SKIJOB_OPERATOR_KEY=$(openssl rand -hex 24)" > .env
+echo "SKIJOB_HOST_KEY=$(openssl rand -hex 24)" >> .env
 docker compose up --build
 docker compose up --scale host=3
 ```
+`docker-compose.yml` 設定了兩把 Key：`admin`（`Operator`）與 `hosts`（`Host`）。要為其他人新增 Key，在 `console` 的 `environment` 加上 `Security__Keys__2__Name`、`__Role`、`__Key`。
+
+**從 `SKIJOB_API_KEY` 升級**：compose 不再使用這個變數。更新前先在 `.env` 加入上面兩把新的 Key，再執行 `docker compose up -d --build`；使用者改用新的 Key 登入網頁。任務資料會保留。
 
 ### 2.5 Oracle
 執行 `docs/sql/jobs_oracle.sql` 建表後設定：
@@ -178,7 +182,12 @@ CI（`.github/workflows/ci.yml`）在每次 push 到 `master` / `main` 與每個
 * Windows 與 Ubuntu 各跑一次 Release `-warnaserror` 建置與測試，上傳測試結果（`test-results-<os>`）。
 * Ubuntu 上執行 `dotnet list package --vulnerable --include-transitive`，有弱點即失敗。
 * `Oracle tests`：以 `gvenzl/oracle-free` 容器執行 `docs/sql/jobs_oracle.sql`，再執行所有 `Oracle*` 測試；其他工作未設定 `SKIJOB_TEST_ORACLE`，會略過這些測試。
-* 建置與測試通過後，建置 Console / Host 的 Docker image。
+* 建置與測試通過後，執行 `tests/deployment-test.sh`：建置 Docker image、啟動整套 `docker-compose.yml`（1 個 Console、2 個 Host），確認連線與權限、任務執行、Console 重啟後恢復，以及 Host 停止前會完成執行中的任務。
+
+本機執行整套部署測試（Linux / macOS / Git Bash，需要 `docker compose`、`curl`、`jq`，且 5249 與 5250 埠未被使用）。它使用獨立的 compose 專案，結束後自動清除，不會動到既有部署的資料：
+```bash
+tests/deployment-test.sh
+```
 
 本機執行 Oracle 測試（Linux / macOS / Git Bash）：
 ```bash

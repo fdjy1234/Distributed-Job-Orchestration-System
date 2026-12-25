@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Starts the whole docker-compose.yml, runs jobs through it and stops it again.
+#
+#   tests/deployment-test.sh              build the images first
+#   SKIP_BUILD=1 tests/deployment-test.sh use the images of the previous run
+#
+# Needs docker compose, curl and jq, and the ports 5249 and 5250 to be free.
+# It has a compose project of its own, so it never touches the containers or data of a real deployment.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+export COMPOSE_PROJECT_NAME=skijob-deployment-test
+export COMPOSE_FILE=docker-compose.yml
+SKIJOB_OPERATOR_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+SKIJOB_HOST_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+export SKIJOB_OPERATOR_KEY SKIJOB_HOST_KEY
+readonly URL=http://localhost:5249
+
+finish() {
+  local code=$?
+  if [ "$code" -ne 0 ]; then
+    echo "FAILED. Container state and logs:"
+    docker compose ps -a || true
+    docker compose logs --no-color --tail 150 || true
+  fi
+  docker compose down -v --timeout 5 >/dev/null 2>&1 || true
+  exit "$code"
+}
+trap finish EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# wait_for <seconds> <what> <command...>
+wait_for() {
+  local limit=$1 what=$2 end; shift 2
+  end=$((SECONDS + limit))
+  until "$@"; do
+    [ "$SECONDS" -lt "$end" ] || fail "not within ${limit}s: $what"
+    sleep 1
+  done
+  echo "ok: $what"
+}
+
+api() { curl -fsS -m 10 -H "X-Api-Key: $SKIJOB_OPERATOR_KEY" "$URL$1" "${@:2}"; }
+# status_code <key> <path>
+status_code() { curl -s -m 10 -o /dev/null -w '%{http_code}' ${1:+-H "X-Api-Key: $1"} "$URL$2"; }
+expect_code() { local got; got=$(status_code "$2" "$3"); [ "$got" = "$1" ] || fail "$4: expected $1, got $got"; echo "ok: $4 ($1)"; }
+
+nodes_connected() { [ "$(api /api/control/nodes 2>/dev/null | jq length)" = "$1" ]; }
+job_is() { [ "$(api "/api/jobs/$1" 2>/dev/null | jq -r .status)" = "$2" ]; }
+enqueue() { api /api/jobs -H 'Content-Type: application/json' -d "{\"jobId\":\"$1\",\"jobType\":\"report\",\"payload\":\"{\\\"durationMs\\\":$2}\"}" >/dev/null; }
+host_metrics() { docker compose exec -T console curl -fsS -m 5 http://host:9464/metrics 2>/dev/null | grep -q '^skijob'; }
+
+docker compose down -v --timeout 5 >/dev/null 2>&1 || true # left over from an interrupted run
+[ -n "${SKIP_BUILD:-}" ] || docker compose build
+docker compose up -d --no-build --wait --wait-timeout 90 --scale host=2
+wait_for 30 "both Hosts connected with the Host key" nodes_connected 2
+
+expect_code 401 "" /api/jobs "no key is refused"
+expect_code 403 "$SKIJOB_HOST_KEY" /api/jobs "the Host key cannot use the API"
+wait_for 20 "Host metrics are reachable inside the network" host_metrics
+
+enqueue DEPLOY_1 500
+wait_for 30 "a job queued through the API is run by a Worker" job_is DEPLOY_1 Succeeded
+
+docker compose restart console >/dev/null 2>&1
+wait_for 60 "Hosts reconnect after a Console restart" nodes_connected 2
+wait_for 5 "the job survived the restart" job_is DEPLOY_1 Succeeded
+
+enqueue DEPLOY_2 10000
+wait_for 20 "a long job is running" job_is DEPLOY_2 Processing
+docker compose stop host >/dev/null 2>&1
+wait_for 5 "stopping the Hosts let the running job finish" job_is DEPLOY_2 Succeeded
+codes=$(docker compose ps -aq host | xargs docker inspect -f '{{.State.ExitCode}}' | sort -u)
+[ "$codes" = 0 ] || fail "Hosts should exit with 0, got: $codes"
+echo "ok: Hosts exited cleanly"
+
+echo "PASSED"

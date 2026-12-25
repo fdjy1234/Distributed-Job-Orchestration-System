@@ -8,7 +8,13 @@ services:
       - "5250:5250"   # gRPC (h2c)
     environment:
       ASPNETCORE_ENVIRONMENT: Production
-      Security__ApiKey: ${SKIJOB_API_KEY:?Set SKIJOB_API_KEY (at least 16 characters), e.g. in a .env file}
+      # One key per person or tool; the name is recorded in the audit log. Add more as Security__Keys__2__..., roles: Viewer, Operator, Host.
+      Security__Keys__0__Name: admin
+      Security__Keys__0__Role: Operator
+      Security__Keys__0__Key: ${SKIJOB_OPERATOR_KEY:?Set SKIJOB_OPERATOR_KEY (at least 16 characters), e.g. in a .env file}
+      Security__Keys__1__Name: hosts
+      Security__Keys__1__Role: Host
+      Security__Keys__1__Key: ${SKIJOB_HOST_KEY:?Set SKIJOB_HOST_KEY (at least 16 characters, different from SKIJOB_OPERATOR_KEY), e.g. in a .env file}
       Console__StaleNodeTimeoutSeconds: "15"
       Repository__Provider: File
       Repository__JobsFilePath: /data/jobs.json
@@ -23,7 +29,7 @@ services:
       - console
     environment:
       Host__ConsoleUrl: http://console:5250
-      Host__ApiKey: ${SKIJOB_API_KEY:?Set SKIJOB_API_KEY (at least 16 characters), e.g. in a .env file}
+      Host__ApiKey: ${SKIJOB_HOST_KEY}
       Host__MinPoolSize: "2"
       Host__JobTimeoutSeconds: "300"
       Host__ShutdownDrainSeconds: "30"

@@ -112,10 +112,9 @@ jobs:
 
   docker:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: [build-test, oracle]
     steps:
       - uses: actions/checkout@v7
-      - name: Build images
-        run: |
-          docker build -f SkiJobControl.Console/Dockerfile -t skijobcontrol-console:ci .
-          docker build -f SkiJobControl.Host/Dockerfile -t skijobcontrol-host:ci .
+      - name: Build the images and test the whole deployment
+        run: tests/deployment-test.sh
