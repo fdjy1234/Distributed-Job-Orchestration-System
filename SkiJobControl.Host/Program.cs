@@ -1,4 +1,6 @@
 using Microsoft.Extensions.Options;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Resources;
 using SkiJobControl.Core.Repositories;
 using SkiJobControl.Host;
 using SkiJobControl.Host.Grpc;
@@ -53,6 +55,15 @@ builder.Services.AddGrpcClient<JobControlService.JobControlServiceClient>((sp, o
         PooledConnectionIdleTimeout = Timeout.InfiniteTimeSpan
     });
 
+// Push, not scrape: worker machines then need no open port. The exporter reads the standard OTEL_* settings itself.
+if (new[] { "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT" }.Any(key => !string.IsNullOrWhiteSpace(builder.Configuration[key])))
+{
+    builder.Services.AddOpenTelemetry().WithMetrics(metrics => metrics
+        .ConfigureResource(r => r.AddDetector(sp => new NodeResourceDetector(sp.GetRequiredService<NodeIdentity>())))
+        .AddMeter(HostMetrics.MeterName)
+        .AddOtlpExporter());
+}
+
 builder.Services.AddHostedService<HostService>();
 
 var host = builder.Build();
@@ -69,3 +80,10 @@ static string ResolveWorkerPath(string workerPath)
     return File.Exists(fromCwd) ? fromCwd : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, workerPath));
 }
 
+/// <summary>Tells the metrics of the nodes apart.</summary>
+internal sealed class NodeResourceDetector(NodeIdentity identity) : IResourceDetector
+{
+    public Resource Detect() => ResourceBuilder.CreateEmpty()
+        .AddService("SkiJobControl.Host", serviceVersion: identity.Version, serviceInstanceId: identity.NodeId)
+        .Build();
+}

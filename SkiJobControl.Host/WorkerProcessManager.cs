@@ -249,7 +249,8 @@ public class WorkerProcessManager : IWorkerPool, IDisposable
                 case WorkerProtocol.MsgJobFailed:
                     if (message.JobId is not null && message.JobId == info.CurrentJobId)
                     {
-                        completed = new WorkerJobResult(info.Pid, message.JobId, message.Type == WorkerProtocol.MsgJobFinished, message.Error);
+                        completed = new WorkerJobResult(info.Pid, message.JobId, message.Type == WorkerProtocol.MsgJobFinished, message.Error,
+                            _time.GetUtcNow().UtcDateTime - info.JobStartedUtc);
                         info.CurrentJobId = null;
                         info.CurrentExecutionId = null;
                         info.JobStartedUtc = null;

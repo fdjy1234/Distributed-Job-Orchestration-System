@@ -193,6 +193,15 @@ public class OracleJobRepository : IJobRepository
         return await connection.ExecuteAsync(new CommandDefinition(sql, new { jobId }, cancellationToken: ct)) == 1;
     }
 
+    public async Task<int> PurgeFinishedJobsAsync(JobStatus status, TimeSpan age, int maxCount, CancellationToken ct = default)
+    {
+        if (!status.IsTerminal()) throw new ArgumentOutOfRangeException(nameof(status), status, "Only finished jobs can be deleted.");
+        using var connection = await OpenAsync(ct);
+        return await connection.ExecuteAsync(new CommandDefinition(
+            "DELETE FROM jobs WHERE status = :status AND update_time < :cutoff AND ROWNUM <= :maxCount",
+            new { status = (int)status, cutoff = DateTime.UtcNow - age, maxCount }, cancellationToken: ct));
+    }
+
     public async Task<Job?> GetJobByIdAsync(string jobId, CancellationToken ct = default)
     {
         using var connection = await OpenAsync(ct);

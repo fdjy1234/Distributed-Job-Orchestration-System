@@ -13,7 +13,6 @@ public sealed class WorkerLoop
 {
     public const string LeaseLostError = "Lease lost; result discarded";
 
-    public const string ReleasedError = "Host is stopping; job returned to the queue";
 
     private readonly IJobRepository _repository;
     private readonly JobHandlerRegistry _handlers;
@@ -125,7 +124,7 @@ public sealed class WorkerLoop
                 {
                     // The Host asked this worker to go away; that is not the job's fault, so it keeps its retries.
                     var released = await _repository.ReleaseJobAsync(jobId, executionId, CancellationToken.None);
-                    Send(WorkerMessage.JobFailed(jobId, released ? ReleasedError : LeaseLostError));
+                    Send(WorkerMessage.JobFailed(jobId, released ? WorkerProtocol.ReleasedError : LeaseLostError));
                     return;
                 }
 

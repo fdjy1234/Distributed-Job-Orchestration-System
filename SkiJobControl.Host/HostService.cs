@@ -3,6 +3,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using SkiJobControl.Core.Models;
+using SkiJobControl.Core.Protocol;
 using SkiJobControl.Core.Repositories;
 using SkiJobControl.Host.Options;
 
@@ -51,7 +52,11 @@ public sealed class HostService : BackgroundService
         _processManager.WorkerLostJob += lost => Enqueue(ct => HandleLostJobAsync(lost, ct));
         _processManager.JobCompleted += result => Enqueue(_ =>
         {
-            _metrics.JobsCompleted.Add(1, new KeyValuePair<string, object?>("result", result.Succeeded ? "success" : "failed"));
+            // A job handed back because this Host is stopping did not fail, and must not look like it in alerts.
+            var released = result.Error == WorkerProtocol.ReleasedError;
+            var tag = new KeyValuePair<string, object?>("result", result.Succeeded ? "success" : released ? "released" : "failed");
+            _metrics.JobsCompleted.Add(1, tag);
+            if (!released && result.Duration is { } duration) _metrics.JobDurationSeconds.Record(duration.TotalSeconds, tag);
             if (result.Succeeded)
                 _logger.LogInformation("Job {JobId} finished on worker {Pid}", result.JobId, result.ProcessId);
             else

@@ -21,7 +21,8 @@ public sealed record WorkerSnapshot(
 
 public sealed record WorkerLostJob(int ProcessId, string JobId, string ExecutionId, WorkerLossReason Reason);
 
-public sealed record WorkerJobResult(int ProcessId, string JobId, bool Succeeded, string? Error);
+/// <param name="Duration">How long the worker ran the job; null when it never started it.</param>
+public sealed record WorkerJobResult(int ProcessId, string JobId, bool Succeeded, string? Error, TimeSpan? Duration = null);
 
 /// <summary>Abstraction over <see cref="WorkerProcessManager"/> so the dispatcher and maintenance loops can be unit tested.</summary>
 public interface IWorkerPool

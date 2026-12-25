@@ -9,8 +9,17 @@
   },
   "Security": {
     "ApiKey": "change-me-to-a-long-random-secret",
+    "Keys": [
+      { "Name": "dashboard", "Key": "change-me-viewer-secret", "Role": "Viewer" },
+      { "Name": "alice", "Key": "change-me-operator-secret", "Role": "Operator" },
+      { "Name": "hosts", "Key": "change-me-host-secret", "Role": "Host" }
+    ],
     "AllowAnonymous": false,
     "RateLimitPerMinute": 300
+  },
+  "Retention": {
+    "SucceededDays": 0,
+    "FailedDays": 0
   },
   "Repository": {
     "Provider": "File",

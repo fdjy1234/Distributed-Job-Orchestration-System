@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using SkiJobControl.Console.Auth;
 using SkiJobControl.Console.Services;
 using SkiJobControl.Core.Models;
 using SkiJobControl.Core.Repositories;
@@ -9,7 +10,7 @@ using SkiJobControl.Core.Repositories;
 namespace SkiJobControl.Console.Controllers;
 
 [ApiController]
-[Authorize]
+[Authorize(Policies.View)]
 [Route("api/jobs")]
 public class JobsController : ControllerBase
 {
@@ -17,18 +18,20 @@ public class JobsController : ControllerBase
     private readonly AuditLogger _audit;
     private readonly ISystemEventLog _events;
     private readonly TimeProvider _time;
+    private readonly QueueStatsCache _stats;
 
-    public JobsController(IJobRepository repository, AuditLogger audit, ISystemEventLog events, TimeProvider time)
+    public JobsController(IJobRepository repository, AuditLogger audit, ISystemEventLog events, TimeProvider time, QueueStatsCache stats)
     {
         _repository = repository;
         _audit = audit;
         _events = events;
         _time = time;
+        _stats = stats;
     }
 
-    /// <summary>Queue depth per status.</summary>
+    /// <summary>Queue depth per status, at most <see cref="QueueStatsCache.MaxAge"/> old.</summary>
     [HttpGet("stats")]
-    public async Task<ActionResult<QueueStats>> GetStats(CancellationToken ct) => Ok(await _repository.GetQueueStatsAsync(ct));
+    public async Task<ActionResult<QueueStats>> GetStats(CancellationToken ct) => Ok(await _stats.GetAsync(ct));
 
     [HttpGet]
     public async Task<ActionResult<IReadOnlyList<Job>>> List(
@@ -46,6 +49,7 @@ public class JobsController : ControllerBase
 
     /// <summary>Enqueue a new job.</summary>
     [HttpPost]
+    [Authorize(Policies.Operate)]
     public async Task<ActionResult<Job>> Enqueue([FromBody] EnqueueJobRequest request, CancellationToken ct)
     {
         var job = new Job
@@ -66,6 +70,7 @@ public class JobsController : ControllerBase
             _audit.Record("job.enqueue", job.JobId, "conflict");
             return Problem(statusCode: StatusCodes.Status409Conflict, title: "Job already exists", detail: $"Job {job.JobId} already exists.");
         }
+        _stats.Invalidate();
         _audit.Record("job.enqueue", job.JobId, "accepted", $"type={job.JobType} priority={job.Priority}");
         await _events.WriteAsync(SystemEventLevel.Info, $"Job queued: {job.JobId} (type={job.JobType})", ct);
         return CreatedAtAction(nameof(Get), new { jobId = job.JobId }, job);
@@ -73,6 +78,7 @@ public class JobsController : ControllerBase
 
     /// <summary>Enqueue a batch of simulated jobs, for demos and load testing.</summary>
     [HttpPost("mock")]
+    [Authorize(Policies.Operate)]
     public async Task<ActionResult<MockJobsResult>> EnqueueMock([FromBody] MockJobsRequest request, CancellationToken ct)
     {
         var prefix = string.IsNullOrWhiteSpace(request.Prefix) ? "SIM" : request.Prefix.Trim().ToUpperInvariant();
@@ -99,6 +105,7 @@ public class JobsController : ControllerBase
             }
         }
 
+        _stats.Invalidate();
         _audit.Record("job.enqueue_mock", prefix, "accepted", $"count={jobIds.Count} type={jobType}");
         await _events.WriteAsync(SystemEventLevel.Info, $"Mock jobs queued: {jobIds.Count} (prefix={prefix}, type={jobType})", ct);
         return Ok(new MockJobsResult(jobIds.Count, prefix, jobType, jobIds));
@@ -106,11 +113,13 @@ public class JobsController : ControllerBase
 
     /// <summary>Re-queue a failed job with a fresh retry budget.</summary>
     [HttpPost("{jobId}/retry")]
+    [Authorize(Policies.Operate)]
     public async Task<IActionResult> Retry(string jobId, CancellationToken ct)
     {
         if (!Identifiers.IsValid(jobId)) return NotFound();
         if (await _repository.RequeueFailedJobAsync(jobId, ct))
         {
+            _stats.Invalidate();
             _audit.Record("job.retry", jobId, "accepted");
             return NoContent();
         }

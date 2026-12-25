@@ -243,6 +243,18 @@ public class FileJobRepository : IJobRepository
         });
     }
 
+    public Task<int> PurgeFinishedJobsAsync(JobStatus status, TimeSpan age, int maxCount, CancellationToken ct = default)
+    {
+        if (!status.IsTerminal()) throw new ArgumentOutOfRangeException(nameof(status), status, "Only finished jobs can be deleted.");
+        return RunLocked(jobs =>
+        {
+            var cutoff = NowUtc - age;
+            var remaining = maxCount;
+            var count = jobs.RemoveAll(j => j.Status == status && j.UpdateTimeUtc < cutoff && remaining-- > 0);
+            return (count, count > 0);
+        });
+    }
+
     public Task<Job?> GetJobByIdAsync(string jobId, CancellationToken ct = default)
     {
         return RunLocked<Job?>(jobs => (jobs.FirstOrDefault(j => j.JobId == jobId), false));

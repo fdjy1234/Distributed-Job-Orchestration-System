@@ -21,6 +21,7 @@
         if (apiKey()) headers['X-Api-Key'] = apiKey();
         const res = await fetch(path, Object.assign({}, options, { headers }));
         if (res.status === 401) throw new Error('未授權：請輸入正確的 API Key');
+        if (res.status === 403) throw new Error('權限不足：此 API Key 不能執行這項操作');
         if (res.status === 429) throw new Error('請求過於頻繁，請稍後再試');
         if (!res.ok) {
             const text = await res.text();
@@ -228,6 +229,16 @@
         }
     }
 
+    // Viewer keys: hide the controls the server would refuse anyway.
+    async function applyRole() {
+        try {
+            const me = await api('/api/auth/me');
+            document.body.classList.toggle('read-only', !me.canOperate);
+        } catch (err) {
+            console.warn('role unknown', err);
+        }
+    }
+
     async function loadInitialNodes() {
         try {
             for (const n of await api('/api/control/nodes')) nodes[n.nodeId] = n;
@@ -250,6 +261,7 @@
         });
 
     renderNodes();
+    applyRole();
     loadInitialNodes();
     refreshStats();
     setInterval(refreshStats, 5000);

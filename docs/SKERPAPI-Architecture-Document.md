@@ -73,7 +73,7 @@ graph TB
 | `NodeHub` (`/hubs/node`) | `SubscribeToAll` / `SubscribeToNode(id)` 與對應的 Unsubscribe；需 API Key |
 | `ControlController` | `GET /api/control/nodes`, `GET nodes/{id}`, `POST terminate`, `POST nodes/{id}/pause`、`resume`、`drain`、`scale`。指令端點等待 Host 回報：200 已套用、409 Host 拒絕（`detail` 為原因）、202 逾時未確認（可能仍會生效；舊版 Host 不回報，一律為 202）、404 節點未連線 |
 | `JobsController` | `GET /api/jobs/stats`, `GET /api/jobs?status&take`, `GET /api/jobs/{id}`, `POST /api/jobs`, `POST /api/jobs/{id}/retry`, `POST /api/jobs/mock`（批次產生模擬任務：`count` 1–200、`prefix`、`jobType`、`durationMs`；JobId 為 `{PREFIX}_{yyyyMMddHHmmss}_{seq}`） |
-| `Auth/*` | 共用 API Key：REST `X-Api-Key`、SignalR `access_token`（僅 `/hubs/*`）、gRPC metadata `x-api-key`；`SecurityStartupValidator` 於非 Development 強制 Key ≥16 字元 |
+| `Auth/*` | API Key 與角色（`Roles.cs`）：REST `X-Api-Key`、SignalR `Authorization: Bearer` 或 `access_token`（僅 `/hubs/*`）、gRPC metadata `x-api-key`；`SecurityStartupValidator` 於非 Development 強制 Key ≥16 字元 |
 | `Middleware/SecurityHeadersMiddleware` | CSP、`X-Frame-Options`、`nosniff`、`Referrer-Policy`、COOP、Permissions-Policy |
 | `AuditLogger` | 類別 `SkiJobControl.Audit`（EventId 9000）：記錄任務新增/重試/批次模擬、節點指令的操作者、IP、結果 |
 | `Telemetry/*` | Meter `SkiJobControl.Console`（skijob.console.nodes_connected、workers_active、status_updates、commands_sent，其 `result` 標籤為 applied / rejected / unconfirmed / node_not_found）、`ClusterHealthCheck` |
@@ -219,7 +219,13 @@ Web UI 另會寫入本機事件（SignalR 連線成功/中斷/重連、產生 Jo
 逾時移除或指令寫入失敗的節點其 gRPC 串流會被關閉（`Unavailable`）；Host 經退避流程重新連線後，會再出現 `Node connected: {id}`。每次移除只記錄一筆事件（逾時：`Node timed out ...`；寫入失敗：`Node disconnected (command write failed): ...`）。
 
 ## 4. 安全
-* 單一共用 API Key（`Security:ApiKey` / `Host:ApiKey`）保護 REST、SignalR、gRPC；比較使用 `FixedTimeEquals`；無效 Key 會以來源 IP 記錄警告。
+* API Key 保護 REST、SignalR、gRPC。`Security:Keys` 可為每人或每個工具設定一把 Key 與一個角色：
+  * `Viewer`：讀取節點與任務（REST GET、SignalR）。
+  * `Operator`：`Viewer` 的權限，加上新增／重試任務、控制節點。
+  * `Host`：只能以 gRPC 連入，不能使用 REST 與 SignalR。
+  * 共用的 `Security:ApiKey` 仍有效，擁有全部角色，稽核名稱為 `operator`。要真正區分權限，請移除它。
+  * 角色只管 Console；Host 直接存取任務儲存體，其權限由資料庫帳號或檔案權限控制，Key 被拒的 Host 仍會處理任務。
+* 比較使用 `FixedTimeEquals`；無效 Key 會以來源 IP 記錄警告。
 * 非 Development 環境未設定 Key（且未明確 `Security:AllowAnonymous=true`）或 Key < 16 字元時拒絕啟動；docker-compose 以 Production 執行並強制 `SKIJOB_API_KEY`。
 * Query string `access_token` 只接受於 `/hubs/*`（瀏覽器 WebSocket 無法帶標頭），避免 Key 出現在 REST 存取日誌。
 * `/api/*` 依來源 IP 固定視窗限流（`Security:RateLimitPerMinute`，429），限流在驗證之前以抵擋暴力猜測。
@@ -227,16 +233,20 @@ Web UI 另會寫入本機事件（SignalR 連線成功/中斷/重連、產生 Jo
 * 請求大小：Kestrel body 1MB、gRPC 訊息 1MB；關閉 `Server` 標頭；非 Development 啟用 HSTS。
 * Web UI：無 inline script/style，SignalR client 本地化於 `wwwroot/lib`，嚴格 CSP（`script-src 'self'`）；所有動態內容經 escape，事件以 `data-*` 委派，杜絕屬性注入 XSS。系統事件 Log 的訊息含 Host 回報的 NodeId / JobId，一律以 `textContent` 寫入，不經 HTML 解析。
 * `POST /api/jobs/mock`：`count` 限 1–200、`prefix` 限英數 ≤16、`durationMs` 0–600000，避免單次請求灌爆佇列。
-* 稽核：`SkiJobControl.Audit` 日誌類別可獨立導向 SIEM。
+* 稽核記錄 Key 的 `Name`：`SkiJobControl.Audit` 日誌類別可獨立導向 SIEM。
 * 設定 `Console:CertificatePath` 後兩個埠皆走 TLS；Host 的 `ConsoleUrl` 改為 `https://`。
 * gRPC 會話綁定首個 `NodeId`，重複 NodeId 連入會記錄原 peer 並取代。
 * 供應鏈：CI 執行 `dotnet list package --vulnerable --include-transitive`，Dependabot 每週更新。
 
 ## 5. 可觀測性
-* `GET /health`（匿名）：含 `ClusterHealthCheck`；無節點連線為 Degraded、Repository 無法存取為 Unhealthy，否則 Healthy（回報已連線節點數）。
-* `GET /metrics`（匿名）：Prometheus 格式，含 ASP.NET Core 與 `SkiJobControl.Console` Meter。Host 以 `SkiJobControl.Host` Meter 發佈，可用 OpenTelemetry Collector / dotnet-counters 擷取。
+* `GET /health`（匿名）：含 `ClusterHealthCheck`；無節點連線為 Degraded、Repository 無法存取為 Unhealthy，否則 Healthy（回報已連線節點數）。任務統計與 `/api/jobs/stats` 共用快取，最多 5 秒前的數字，避免每個瀏覽器與匿名請求都掃描整張表。
+* `GET /metrics`（匿名）：Prometheus 格式，含 ASP.NET Core 與 `SkiJobControl.Console` Meter。`skijob_queue_jobs{status}` 為各狀態任務數（每 15 秒取樣；無法讀取儲存體時不輸出）。
+* Host 以 `SkiJobControl.Host` Meter 發佈，設定 `OTEL_EXPORTER_OTLP_ENDPOINT` 後以 OTLP 主動推送（工作機不需開放連入埠），`service.instance.id` 為 NodeId。`skijob.job.duration` 為 Worker 回報完成的任務時長（標籤 `result`）；停機時歸還佇列的任務在 `skijob.jobs.completed` 標為 `released`，不計入時長；因 Worker 死亡而中斷的任務計入 `skijob.jobs.lost`。
 * 全程 `ILogger` 結構化日誌；Host 每 10 秒輸出 `HealthCheck`（見 2.2）。
 * Web UI 系統事件 Log：給操作人員看的即時事件（見 3.5），不取代伺服器日誌。
+
+### 5.1 舊任務清理
+`Retention:SucceededDays` / `FailedDays` 大於 0 時，Console 在啟動時與之後每小時刪除逾期的已完成任務，每批最多 1000 筆；預設不刪除。Pending 與 Processing 永不刪除。多個 Console 同時執行也安全。
 
 ## 6. 部署
 * **Console**：中央伺服器，開放 `HttpPort`(5249) 與 `GrpcPort`(5250)。

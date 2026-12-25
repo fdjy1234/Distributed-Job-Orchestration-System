@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Options;
 using OpenTelemetry.Metrics;
@@ -17,6 +18,10 @@ var builder = WebApplication.CreateBuilder(args);
 // ---- Options ----
 builder.Services.AddOptions<ConsoleOptions>()
     .Bind(builder.Configuration.GetSection(ConsoleOptions.SectionName))
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+builder.Services.AddOptions<RetentionOptions>()
+    .Bind(builder.Configuration.GetSection(RetentionOptions.SectionName))
     .ValidateDataAnnotations()
     .ValidateOnStart();
 builder.Services.Configure<SecurityOptions>(builder.Configuration.GetSection(SecurityOptions.SectionName));
@@ -44,10 +49,14 @@ builder.WebHost.ConfigureKestrel(options =>
     });
 });
 
-// ---- Authentication: shared API key for REST, SignalR and gRPC ----
+// ---- Authentication: API keys for REST and SignalR; gRPC checks them in ApiKeyServerInterceptor ----
 builder.Services.AddAuthentication(ApiKeyDefaults.Scheme)
     .AddScheme<ApiKeyAuthenticationOptions, ApiKeyAuthenticationHandler>(ApiKeyDefaults.Scheme, _ => { });
-builder.Services.AddAuthorization();
+var view = new AuthorizationPolicyBuilder().RequireRole(nameof(ApiKeyRole.Viewer), nameof(ApiKeyRole.Operator)).Build();
+builder.Services.AddAuthorizationBuilder()
+    .SetDefaultPolicy(view)
+    .AddPolicy(Policies.View, view)
+    .AddPolicy(Policies.Operate, p => p.RequireRole(nameof(ApiKeyRole.Operator)));
 
 // ---- Rate limiting: per client IP, REST endpoints only (gRPC streams and SignalR are long-lived) ----
 builder.Services.AddRateLimiter(o =>
@@ -85,7 +94,10 @@ builder.Services.AddSingleton<ISystemEventLog, SignalRSystemEventLog>();
 builder.Services.AddSingleton<WorkerStateTracker>();
 builder.Services.AddSingleton<ConsoleMetrics>();
 builder.Services.AddSingleton<AuditLogger>();
+builder.Services.AddSingleton<QueueStatsCache>();
 builder.Services.AddHostedService<StaleSessionSweeper>();
+builder.Services.AddHostedService<JobRetentionService>();
+builder.Services.AddHostedService<QueueMetricsSampler>();
 
 builder.Services.AddGrpc(o =>
 {
@@ -130,7 +142,7 @@ if (SecurityStartupValidator.Validate(securityOptions, app.Environment.IsDevelop
 
 if (!securityOptions.IsEnabled)
 {
-    app.Logger.LogWarning("Security:ApiKey is not configured. REST, SignalR and gRPC endpoints accept anonymous access. Do not run like this in production.");
+    app.Logger.LogWarning("Neither Security:ApiKey nor Security:Keys is configured. REST, SignalR and gRPC endpoints accept anonymous access. Do not run like this in production.");
 }
 
 app.UseExceptionHandler();
@@ -159,6 +171,12 @@ app.MapHub<NodeHub>("/hubs/node");
 app.MapHealthChecks("/health").AllowAnonymous();
 app.MapPrometheusScrapingEndpoint("/metrics").AllowAnonymous();
 app.MapGet("/api/auth/check", () => Results.NoContent()).RequireAuthorization();
+// Lets the Web UI hide what the key may not do; the server checks every request anyway.
+app.MapGet("/api/auth/me", (HttpContext ctx) => Results.Ok(new
+{
+    name = ctx.User.Identity?.Name,
+    canOperate = ctx.User.IsInRole(nameof(ApiKeyRole.Operator))
+})).RequireAuthorization();
 
 app.Run();
 

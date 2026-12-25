@@ -14,6 +14,7 @@ public sealed class HostShutdownTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("host_shutdown_").FullName;
     private readonly FileJobRepository _repo;
+    private readonly System.Collections.Concurrent.ConcurrentQueue<(double Seconds, string Result)> _durations = new();
 
     public HostShutdownTests() => _repo = new FileJobRepository(Path.Combine(_dir, "jobs.json"), seedSampleJobs: false);
 
@@ -21,6 +22,10 @@ public sealed class HostShutdownTests : IDisposable
     public async Task Stop_LetsTheRunningJobFinish_AndTakesNoNewOne()
     {
         await StopWhileRunningAsync(drainSeconds: 30, durationMs: 1500);
+
+        var (seconds, result) = Assert.Single(_durations);
+        Assert.InRange(seconds, 1.4, 20);
+        Assert.Equal("success", result);
 
         Assert.Equal(JobStatus.Succeeded, (await _repo.GetJobByIdAsync("RUNNING"))!.Status);
         Assert.Equal(JobStatus.Pending, (await _repo.GetJobByIdAsync("WAITING"))!.Status);
@@ -34,6 +39,7 @@ public sealed class HostShutdownTests : IDisposable
         var job = (await _repo.GetJobByIdAsync("RUNNING"))!;
         Assert.Equal((JobStatus.Pending, 0), (job.Status, job.RetryCount));
         Assert.Null(job.ExecutionId);
+        Assert.Empty(_durations); // it did not finish
         Assert.True(job.IsDue(DateTime.UtcNow));
     }
 
@@ -50,6 +56,10 @@ public sealed class HostShutdownTests : IDisposable
             new WorkerLaunchOptions("dotnet", $"\"{Path.Combine(AppContext.BaseDirectory, "SkiJobControl.Worker.dll")}\"", env),
             1, NullLogger<WorkerProcessManager>.Instance);
         using var metrics = new HostMetrics(pool);
+        using var listener = new System.Diagnostics.Metrics.MeterListener();
+        listener.InstrumentPublished = (i, l) => { if (i == metrics.JobDurationSeconds) l.EnableMeasurementEvents(i); };
+        listener.SetMeasurementEventCallback<double>((_, value, tags, _) => _durations.Enqueue((value, (string)tags[0].Value!)));
+        listener.Start();
         using var channel = GrpcChannel.ForAddress("http://127.0.0.1:9");
         var state = new NodeControlState();
         var identity = new NodeIdentity(options);

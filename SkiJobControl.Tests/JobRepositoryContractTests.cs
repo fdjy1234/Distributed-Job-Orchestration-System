@@ -201,6 +201,31 @@ public abstract class JobRepositoryContract
             Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(stored), 1997, 2000);
         }
     }
+
+    protected async Task Purge_DeletesOnlyOldJobsOfThatStatus_UpToTheLimitCore()
+    {
+        foreach (var id in new[] { "S1", "S2", "S3", "F" })
+        {
+            await Repo.EnqueueJobAsync(new Job { JobId = id, JobType = "noop", Payload = "{}", MaxRetries = 0 });
+            var execution = (await Repo.DequeueJobAsync("node-1", Lease))!.ExecutionId!;
+            if (id == "F") await Repo.FailJobAsync(id, execution, "boom");
+            else await Repo.CompleteJobAsync(id, execution);
+        }
+        await Repo.EnqueueJobAsync(new Job { JobId = "RUNNING", JobType = "noop", Payload = "{}" });
+        await Repo.DequeueJobAsync("node-1", Lease);
+        await Repo.EnqueueJobAsync(new Job { JobId = "WAITING", JobType = "noop", Payload = "{}" });
+
+        Assert.Equal(0, await Repo.PurgeFinishedJobsAsync(JobStatus.Succeeded, TimeSpan.FromHours(1), 10));
+        var everything = TimeSpan.FromHours(-1); // the cutoff lies in the future
+        Assert.Equal(2, await Repo.PurgeFinishedJobsAsync(JobStatus.Succeeded, everything, 2));
+        Assert.Equal(new QueueStats(1, 1, 1, 1), await Repo.GetQueueStatsAsync());
+        Assert.Equal(1, await Repo.PurgeFinishedJobsAsync(JobStatus.Succeeded, everything, 2));
+        Assert.Equal(1, await Repo.PurgeFinishedJobsAsync(JobStatus.Failed, everything, 2));
+        Assert.Equal(new QueueStats(1, 1, 0, 0), await Repo.GetQueueStatsAsync());
+
+        foreach (var active in new[] { JobStatus.Pending, JobStatus.Processing })
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => Repo.PurgeFinishedJobsAsync(active, everything, 10));
+    }
 }
 
 public sealed class FileJobRepositoryContractTests : JobRepositoryContract, IDisposable
@@ -222,6 +247,7 @@ public sealed class FileJobRepositoryContractTests : JobRepositoryContract, IDis
     [Fact] public Task Owner_CanFailWithRetry_AndAbortWithoutRetry() => Owner_CanFailWithRetry_AndAbortWithoutRetryCore();
     [Theory, InlineData('a'), InlineData('中')] public Task LargestJobTheApiAccepts_IsStoredUnchanged(char payloadChar) => LargestJobTheApiAccepts_IsStoredUnchangedCore(payloadChar);
     [Fact] public Task LongError_IsTruncated_AndTheFailureIsStillRecorded() => LongError_IsTruncated_AndTheFailureIsStillRecordedCore();
+    [Fact] public Task Purge_DeletesOnlyOldJobsOfThatStatus_UpToTheLimit() => Purge_DeletesOnlyOldJobsOfThatStatus_UpToTheLimitCore();
 
     public void Dispose()
     {
@@ -260,6 +286,7 @@ public sealed class OracleJobRepositoryContractTests : JobRepositoryContract
     [OracleFact] public Task Owner_CanFailWithRetry_AndAbortWithoutRetry() => Owner_CanFailWithRetry_AndAbortWithoutRetryCore();
     [OracleTheory, InlineData('a'), InlineData('中')] public Task LargestJobTheApiAccepts_IsStoredUnchanged(char payloadChar) => LargestJobTheApiAccepts_IsStoredUnchangedCore(payloadChar);
     [OracleFact] public Task LongError_IsTruncated_AndTheFailureIsStillRecorded() => LongError_IsTruncated_AndTheFailureIsStillRecordedCore();
+    [OracleFact] public Task Purge_DeletesOnlyOldJobsOfThatStatus_UpToTheLimit() => Purge_DeletesOnlyOldJobsOfThatStatus_UpToTheLimitCore();
 }
 
 public sealed class OracleFactAttribute : FactAttribute

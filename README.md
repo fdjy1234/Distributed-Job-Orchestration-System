@@ -45,9 +45,9 @@ Host 每 10 秒輸出一行 `HealthCheck`：
 * 任務租約 / 續租 / 過期回收、指數退避重試、優先序與排程時間
 * Worker 逾時偵測、合作式取消、崩潰自動補足
 * 節點 Pause / Resume / Drain / Scale、Worker Terminate
-* 共用 API Key 保護 REST、SignalR、gRPC；可選 TLS；生產環境強制 Key
+* API Key 保護 REST、SignalR、gRPC，可依 `Viewer` / `Operator` / `Host` 角色分開發放；可選 TLS；生產環境強制 Key
 * 安全強化：嚴格 CSP 與安全標頭、`/api` 限流、輸入驗證 + ProblemDetails、稽核日誌、請求大小限制
-* `/health`、`/metrics`（Prometheus）、OpenTelemetry Meter、結構化日誌、Host 每 10 秒 `HealthCheck` 日誌
+* `/health`、`/metrics`（Prometheus）、Host 指標以 OTLP 推送、結構化日誌、Host 每 10 秒 `HealthCheck` 日誌
 * Web UI 系統事件 Log（SignalR `AppendSystemLog`）與批次產生模擬 Job
 * File（開發）與 Oracle（`SKIP LOCKED`）Repository
 * GitHub Actions CI（Windows + Ubuntu 建置與測試、弱點掃描、Docker）＋ Dependabot

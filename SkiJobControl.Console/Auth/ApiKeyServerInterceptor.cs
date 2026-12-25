@@ -5,7 +5,7 @@ using SkiJobControl.Console.Options;
 
 namespace SkiJobControl.Console.Auth;
 
-/// <summary>Rejects gRPC calls from Hosts that do not present the shared API key.</summary>
+/// <summary>Rejects gRPC calls from Hosts that do not present an API key with the Host role.</summary>
 public sealed class ApiKeyServerInterceptor : Interceptor
 {
     public const string MetadataKey = "x-api-key";
@@ -41,10 +41,15 @@ public sealed class ApiKeyServerInterceptor : Interceptor
         if (!_security.IsEnabled) return;
 
         var presented = context.RequestHeaders.GetValue(MetadataKey);
-        if (!ApiKeyDefaults.Matches(presented, _security.ApiKey!))
+        if (ApiKeyIdentity.Find(_security, presented) is not { } caller)
         {
             _logger.LogWarning("Rejected gRPC call from {Peer}: missing or invalid API key", context.Peer);
             throw new RpcException(new Status(StatusCode.Unauthenticated, "Missing or invalid API key"));
+        }
+        if (!caller.Roles.Contains(ApiKeyRole.Host))
+        {
+            _logger.LogWarning("Rejected gRPC call from {Peer}: API key '{Name}' does not have the Host role", context.Peer, caller.Name);
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "The API key does not have the Host role"));
         }
     }
 }

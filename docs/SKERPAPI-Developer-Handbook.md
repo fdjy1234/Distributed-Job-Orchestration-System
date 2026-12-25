@@ -27,11 +27,13 @@ dotnet test SkiJobControl.Tests
 | `Console` | `CertificatePath`, `CertificatePassword` | — | 設定後啟用 TLS |
 | `Console` | `StaleNodeTimeoutSeconds` | 15 | 多久未回報視為斷線 |
 | `Console` | `CommandTimeoutSeconds` | 5 | 遠端指令等待 Host 回報結果的秒數，逾時回 202（未確認） |
-| `Security` | `ApiKey` | — | 非 Development 環境必填且 ≥ 16 字元，否則啟動失敗 |
+| `Security` | `ApiKey` | — | 共用 Key，擁有所有角色。非 Development 環境必須設定此項或 `Keys`，且 Key ≥ 16 字元，否則啟動失敗 |
+| `Security` | `Keys` | 空 | 每人／每個工具一把 Key：`Name`（寫入稽核日誌）、`Key`、`Role`（`Viewer` / `Operator` / `Host`）。環境變數寫法 `Security__Keys__0__Name`。名稱或 Key 重複、角色無效時啟動失敗 |
 | `Security` | `AllowAnonymous` | false | 僅在前端代理已驗證時設 true，允許非 Development 無 Key 啟動 |
 | `Security` | `RateLimitPerMinute` | 300 | `/api/*` 每個來源 IP 每分鐘上限（0 = 停用），超過回 429 |
+| `Retention` | `SucceededDays` / `FailedDays` | 0 / 0 | Console 在啟動時與之後每小時刪除完成（成功／失敗）超過此天數的任務；0 = 永久保留。刪除後同一 JobId 可再次使用，保留天數應長於上游可能重送的時間 |
 | `Host` | `ConsoleUrl` | http://localhost:5250 | |
-| `Host` | `ApiKey` | — | 須與 Console 相同 |
+| `Host` | `ApiKey` | — | Console 的共用 Key，或 `Security:Keys` 中角色為 `Host` 的 Key |
 | `Host` | `WorkerPath`, `WorkerArguments` | SkiJobControl.Worker.exe | 可為 `dotnet` + `path/to/Worker.dll`；相對路徑先以目前目錄解析，再以程式目錄解析。`appsettings.json` 預設為 `..\SkiJobControl.Worker\bin\Debug\net11.0\SkiJobControl.Worker.exe`（從 Host 專案目錄 `dotnet run`） |
 | `Host` | `MinPoolSize` | 2 | 可由 Console `scale` 動態調整 |
 | `Host` | `NodeId` | 機器名+亂數 | 建議固定；限英數與 `_ . : -`，≤128 字元 |
@@ -42,6 +44,11 @@ dotnet test SkiJobControl.Tests
 | `Repository` | `Provider` | File | `File` 或 `Oracle` |
 | `Repository` | `JobsFilePath` | jobs_mock.json | File provider；相對路徑以各程式的執行檔目錄為基準，資料夾不存在會自動建立。**Console 與 Host 必須指向同一個檔案**，否則 UI 新增的任務不會被 Host 取走 |
 | `Repository` | `ConnectionString` | — | Oracle provider |
+
+Host 指標以標準 OpenTelemetry 環境變數設定：設定 `OTEL_EXPORTER_OTLP_ENDPOINT` 後開始推送，另可用 `OTEL_EXPORTER_OTLP_PROTOCOL`（預設 `grpc`）、`OTEL_METRIC_EXPORT_INTERVAL`（毫秒，預設 60000）。未設定則不推送。直接推送到 Prometheus（需以 `--web.enable-otlp-receiver` 啟動）：
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=http://prometheus:9090/api/v1/otlp OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+```
 
 Worker 由 Host 啟動時透過環境變數 `SKIJOB_REPOSITORY_PROVIDER`、`SKIJOB_REPOSITORY_CONNECTION`、`SKIJOB_JOBS_FILE` 取得相同 Repository 設定；`SKIJOB_SIMULATED_DURATION_MS` 控制模擬任務時長。
 
@@ -153,6 +160,8 @@ await _events.WriteAsync(SystemEventLevel.Warn, $"Node {nodeId} drained", ct);
 | `SystemEventLogTests` | 節點連線/斷線事件、Worker 狀態變化只寫一次、模擬任務與指令事件 |
 | `StaleNodeEventLogTests` / `WorkerStateTrackerTests` | 逾時節點寫入警告並清除 Worker 狀態；狀態去重與依節點清除 |
 | `SecurityTests` / `RateLimitTests` | 安全標頭與 CSP、query token 僅限 `/hubs`、輸入驗證 400、Retry 409/204、非法 NodeId、啟動安全檢查、429 限流 |
+| `RoleTests` | 各角色可用的 REST / SignalR / gRPC、稽核名稱、`Security:Keys` 檢查、所有非 GET 動作都要求 `Operate` |
+| `QueueStatsAndRetentionTests` | 任務統計快取、佇列深度指標、舊任務清理 |
 
 新功能請先寫失敗測試；時間相關邏輯一律注入 `TimeProvider` 並以 `FakeTimeProvider` 測試。
 
@@ -174,8 +183,9 @@ Dependabot 每週更新 NuGet / Actions / Docker。
 
 ## 6. FAQ
 * **401 Unauthorized**：REST 帶 `X-Api-Key`（query `access_token` 只在 `/hubs/*` 有效），SignalR 用 `accessTokenFactory`，Host 設 `Host:ApiKey`。
+* **403 Forbidden／gRPC `PermissionDenied`**：Key 有效，但角色不符。新增任務與控制節點需要 `Operator`，Host 連線需要 `Host`。
 * **429 Too Many Requests**：超過 `Security:RateLimitPerMinute`。
-* **啟動即失敗 `Security:ApiKey must ...`**：非 Development 環境需設定 ≥16 字元 Key。
+* **啟動即失敗 `Security:ApiKey ...` / `Security:Keys...`**：非 Development 環境需設定 ≥16 字元 Key；訊息會指出有問題的項目。
 * **gRPC `Unauthenticated`**：Host 與 Console 的 Key 不一致。
 * **節點顯示後消失**：Host 超過 `StaleNodeTimeoutSeconds` 未回報，檢查網路或 `StatusIntervalMs`。
 * **任務一直回到 Pending**：Worker 當機或超時，查看 `LastError` 與 `RetryCount`；達 `MaxRetries` 後轉 Failed，可用 `/api/jobs/{id}/retry`（原子操作，重設 RetryCount；非 Failed 回 409）。

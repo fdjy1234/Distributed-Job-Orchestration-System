@@ -47,6 +47,12 @@ public interface IJobRepository
     /// </summary>
     Task<bool> RequeueFailedJobAsync(string jobId, CancellationToken ct = default);
 
+    /// <summary>
+    /// Deletes up to <paramref name="maxCount"/> jobs that have been in the given terminal status (Succeeded or Failed)
+    /// for longer than <paramref name="age"/>. Returns the number deleted.
+    /// </summary>
+    Task<int> PurgeFinishedJobsAsync(JobStatus status, TimeSpan age, int maxCount, CancellationToken ct = default);
+
     Task<Job?> GetJobByIdAsync(string jobId, CancellationToken ct = default);
 
     /// <summary>Adds a new job. Throws <see cref="InvalidOperationException"/> if the JobId already exists.</summary>
