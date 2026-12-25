@@ -4,9 +4,9 @@ using SkiJobControl.Core.Repositories;
 
 namespace SkiJobControl.Console.Services;
 
-/// <summary>Deletes finished jobs older than <see cref="ConsoleOptions.JobRetentionDays"/>, at startup and then every hour.</summary>
+/// <summary>Deletes finished jobs and system events older than <see cref="ConsoleOptions.JobRetentionDays"/>, at startup and then every hour.</summary>
 public sealed class JobCleanup(
-    IJobRepository repository, ISystemEventLog events, IOptions<ConsoleOptions> options, ILogger<JobCleanup> logger, TimeProvider time) : BackgroundService
+    IJobRepository repository, ISystemEventStore eventStore, ISystemEventLog events, IOptions<ConsoleOptions> options, ILogger<JobCleanup> logger, TimeProvider time) : BackgroundService
 {
     /// <summary>Small enough that a first run on a large table does not hold locks for long.</summary>
     public const int BatchSize = 1000;
@@ -25,7 +25,7 @@ public sealed class JobCleanup(
                 try { await CleanOnceAsync(stoppingToken); }
                 catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
                 {
-                    logger.LogWarning(ex, "Could not delete old jobs; next attempt in {Interval}", Interval);
+                    logger.LogWarning(ex, "Could not delete old jobs and events; next attempt in {Interval}", Interval);
                 }
             }
             while (await timer.WaitForNextTickAsync(stoppingToken));
@@ -43,6 +43,8 @@ public sealed class JobCleanup(
             total += deleted;
         }
         while (deleted == BatchSize);
+
+        while (await eventStore.DeleteAsync(cutoff, BatchSize, ct) == BatchSize) { }
 
         if (total == 0) return;
         logger.LogInformation("Deleted {Count} finished job(s) last updated before {Cutoff:u}", total, cutoff);

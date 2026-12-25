@@ -68,7 +68,7 @@ public sealed class JobDispatcher
         Job? job;
         try
         {
-            job = await _repository.DequeueJobAsync(_nodeId, _options.Lease, ct);
+            job = await _repository.DequeueJobAsync(_nodeId, _options.Lease, _options.JobTypes, ct);
         }
         catch
         {
@@ -82,7 +82,7 @@ public sealed class JobDispatcher
             return false;
         }
 
-        if (_pool.AssignJob(pid.Value, job.JobId, job.ExecutionId!))
+        if (_pool.AssignJob(pid.Value, job.JobId, job.ExecutionId!, job.TimeoutSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null))
         {
             _logger.LogInformation("Assigned job {JobId} ({JobType}) to worker {Pid}", job.JobId, job.JobType, pid);
             _metrics.JobsDispatched.Add(1);

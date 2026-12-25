@@ -6,9 +6,12 @@ public readonly record struct QueueStats(int Pending, int Processing, int Succee
 
 /// <summary>Unfinished jobs.</summary>
 /// <param name="Due">Pending jobs that could run now, if a worker were free.</param>
-/// <param name="Scheduled">Pending jobs whose time has not come: scheduled for later, or backing off before a retry.</param>
+/// <param name="Scheduled">Pending jobs that cannot run yet: scheduled for later, backing off before a retry, or waiting for another job.</param>
 /// <param name="OldestWait">How long the longest-waiting due job has been due; zero if there is none.</param>
 public sealed record QueueDepth(int Due, int Scheduled, int Processing, TimeSpan OldestWait);
+
+/// <summary>A new job is meant to wait for a job that does not exist.</summary>
+public sealed class UnknownDependencyException(string jobId) : Exception($"Job {jobId} does not exist");
 
 public interface IJobRepository
 {
@@ -17,12 +20,13 @@ public interface IJobRepository
     /// marks it <see cref="JobStatus.Processing"/>, grants a lease of <paramref name="leaseDuration"/> and
     /// issues a new <see cref="Job.ExecutionId"/>, which every later call about this execution must present.
     /// </summary>
-    Task<Job?> DequeueJobAsync(string workerId, TimeSpan leaseDuration, CancellationToken ct = default);
+    /// <param name="jobTypes">Only take jobs of these types (case-insensitive); null or empty takes any.</param>
+    Task<Job?> DequeueJobAsync(string workerId, TimeSpan leaseDuration, IReadOnlyCollection<string>? jobTypes = null, CancellationToken ct = default);
 
     /// <summary>Extends the lease. Returns false if <paramref name="executionId"/> no longer owns the job.</summary>
     Task<bool> RenewLeaseAsync(string jobId, string executionId, TimeSpan leaseDuration, CancellationToken ct = default);
 
-    /// <summary>Marks the job succeeded. Returns false, changing nothing, if <paramref name="executionId"/> no longer owns the job.</summary>
+    /// <summary>Marks the job succeeded, which lets jobs waiting only for it run. Returns false, changing nothing, if <paramref name="executionId"/> no longer owns the job.</summary>
     Task<bool> CompleteJobAsync(string jobId, string executionId, CancellationToken ct = default);
 
     /// <summary>
@@ -55,17 +59,23 @@ public interface IJobRepository
 
     /// <summary>
     /// Deletes up to <paramref name="limit"/> Succeeded or Failed jobs that were last updated before <paramref name="finishedBeforeUtc"/>.
-    /// Returns how many were deleted. Unfinished jobs are never deleted, however old they are.
+    /// Returns how many were deleted. Unfinished jobs, and jobs that another one is still waiting for, are never deleted, however old they are.
     /// </summary>
     Task<int> DeleteFinishedJobsAsync(DateTime finishedBeforeUtc, int limit, CancellationToken ct = default);
 
+    /// <summary>Marks a <see cref="JobStatus.Pending"/> job Failed. Returns false when it does not exist or is not Pending.</summary>
+    Task<bool> CancelPendingJobAsync(string jobId, string reason, CancellationToken ct = default);
+
+    /// <summary>Includes <see cref="Job.Executions"/>.</summary>
     Task<Job?> GetJobByIdAsync(string jobId, CancellationToken ct = default);
 
-    /// <summary>Adds a new job. Throws <see cref="InvalidOperationException"/> if the JobId already exists.</summary>
+    /// <summary>Adds a new job. Throws <see cref="InvalidOperationException"/> if the JobId already exists,
+    /// and <see cref="UnknownDependencyException"/> if a job in <see cref="Job.WaitingFor"/> does not exist.</summary>
     Task EnqueueJobAsync(Job job, CancellationToken ct = default);
 
     /// <summary>Lists jobs (optionally filtered by status), most recently updated first.</summary>
-    Task<IReadOnlyList<Job>> ListJobsAsync(JobStatus? status = null, int take = 100, CancellationToken ct = default);
+    /// <param name="includePayload">False leaves <see cref="Job.Payload"/> empty; payloads can be large.</param>
+    Task<IReadOnlyList<Job>> ListJobsAsync(JobStatus? status = null, int take = 100, bool includePayload = true, CancellationToken ct = default);
 
     Task<QueueStats> GetQueueStatsAsync(CancellationToken ct = default);
 

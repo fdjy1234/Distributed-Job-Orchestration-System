@@ -38,8 +38,7 @@ public class ConsoleApiFactory : WebApplicationFactory<Program>
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);
-        File.Delete(JobsFile);
-        File.Delete(JobsFile + ".lock");
+        foreach (var file in Directory.GetFiles(Path.GetTempPath(), Path.GetFileNameWithoutExtension(JobsFile) + "*")) File.Delete(file);
     }
 }
 

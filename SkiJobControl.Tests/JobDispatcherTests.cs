@@ -24,14 +24,14 @@ public class JobDispatcherTests
     public async Task DispatchOnce_AssignsJob_WithConfiguredLease()
     {
         _pool.Setup(p => p.TryReserveIdleWorker()).Returns(42);
-        _pool.Setup(p => p.AssignJob(42, "J1", "E1")).Returns(true);
-        _repo.Setup(r => r.DequeueJobAsync("node-1", TimeSpan.FromSeconds(45), It.IsAny<CancellationToken>()))
+        _pool.Setup(p => p.AssignJob(42, "J1", "E1", null)).Returns(true);
+        _repo.Setup(r => r.DequeueJobAsync("node-1", TimeSpan.FromSeconds(45), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<CancellationToken>()))
              .ReturnsAsync(new Job { JobId = "J1", ExecutionId = "E1" });
 
         var assigned = await Create().DispatchOnceAsync(CancellationToken.None);
 
         Assert.True(assigned);
-        _pool.Verify(p => p.AssignJob(42, "J1", "E1"), Times.Once);
+        _pool.Verify(p => p.AssignJob(42, "J1", "E1", null), Times.Once);
         _pool.Verify(p => p.ReleaseReservation(It.IsAny<int>()), Times.Never);
     }
 
@@ -39,7 +39,7 @@ public class JobDispatcherTests
     public async Task DispatchOnce_ReleasesReservation_WhenQueueEmpty()
     {
         _pool.Setup(p => p.TryReserveIdleWorker()).Returns(7);
-        _repo.Setup(r => r.DequeueJobAsync(It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>())).ReturnsAsync((Job?)null);
+        _repo.Setup(r => r.DequeueJobAsync(It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<CancellationToken>())).ReturnsAsync((Job?)null);
 
         Assert.False(await Create().DispatchOnceAsync(CancellationToken.None));
         _pool.Verify(p => p.ReleaseReservation(7), Times.Once);
@@ -49,7 +49,7 @@ public class JobDispatcherTests
     public async Task DispatchOnce_ReleasesReservation_WhenRepositoryThrows()
     {
         _pool.Setup(p => p.TryReserveIdleWorker()).Returns(7);
-        _repo.Setup(r => r.DequeueJobAsync(It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>())).ThrowsAsync(new IOException("db down"));
+        _repo.Setup(r => r.DequeueJobAsync(It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<CancellationToken>())).ThrowsAsync(new IOException("db down"));
 
         await Assert.ThrowsAsync<IOException>(() => Create().DispatchOnceAsync(CancellationToken.None));
         _pool.Verify(p => p.ReleaseReservation(7), Times.Once);
@@ -59,8 +59,8 @@ public class JobDispatcherTests
     public async Task DispatchOnce_WhenAssignFails_FailsJobSoItIsRetried()
     {
         _pool.Setup(p => p.TryReserveIdleWorker()).Returns(7);
-        _pool.Setup(p => p.AssignJob(7, "J1", "E1")).Returns(false);
-        _repo.Setup(r => r.DequeueJobAsync(It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>())).ReturnsAsync(new Job { JobId = "J1", ExecutionId = "E1" });
+        _pool.Setup(p => p.AssignJob(7, "J1", "E1", null)).Returns(false);
+        _repo.Setup(r => r.DequeueJobAsync(It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<CancellationToken>())).ReturnsAsync(new Job { JobId = "J1", ExecutionId = "E1" });
 
         Assert.False(await Create().DispatchOnceAsync(CancellationToken.None));
         _pool.Verify(p => p.ReleaseReservation(7), Times.Once);
@@ -73,7 +73,7 @@ public class JobDispatcherTests
         _pool.Setup(p => p.TryReserveIdleWorker()).Returns((int?)null);
 
         Assert.False(await Create().DispatchOnceAsync(CancellationToken.None));
-        _repo.Verify(r => r.DequeueJobAsync(It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()), Times.Never);
+        _repo.Verify(r => r.DequeueJobAsync(It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Theory]

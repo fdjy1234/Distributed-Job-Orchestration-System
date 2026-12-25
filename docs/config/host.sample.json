@@ -6,6 +6,7 @@
     "ConsoleUrl": "http://localhost:5250",
     "ApiKey": "change-me-to-a-long-random-secret",
     "NodeId": null,
+    "JobTypes": [],
     "JobTimeoutSeconds": 300,
     "LeaseSeconds": 60,
     "LeaseRenewIntervalSeconds": 20,

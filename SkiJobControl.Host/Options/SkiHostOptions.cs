@@ -26,6 +26,10 @@ public sealed class SkiHostOptions : IValidatableObject
     [RegularExpression("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$", ErrorMessage = "NodeId must start with a letter/digit and contain only letters, digits, '_', '.', ':' or '-' (max 128).")]
     public string? NodeId { get; set; }
 
+    /// <summary>Only run jobs of these types (case-insensitive), e.g. because the others need software this machine lacks; empty runs any.</summary>
+    public List<string> JobTypes { get; set; } = [];
+
+    /// <summary>For jobs that do not bring their own timeout.</summary>
     [Range(1, 86400)]
     public int JobTimeoutSeconds { get; set; } = 300;
 

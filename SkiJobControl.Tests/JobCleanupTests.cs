@@ -10,10 +10,11 @@ namespace SkiJobControl.Tests;
 public class JobCleanupTests
 {
     private readonly Mock<IJobRepository> _repo = new();
+    private readonly Mock<ISystemEventStore> _eventStore = new();
     private readonly RecordingSystemEventLog _events = new();
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 3, 31, 12, 0, 0, TimeSpan.Zero));
 
-    private JobCleanup Create(int days) => new(_repo.Object, _events,
+    private JobCleanup Create(int days) => new(_repo.Object, _eventStore.Object, _events,
         Microsoft.Extensions.Options.Options.Create(new ConsoleOptions { JobRetentionDays = days }), NullLogger<JobCleanup>.Instance, _time);
 
     [Fact]

@@ -139,13 +139,36 @@ public sealed class WorkerProcessManagerTests : IDisposable
         pool.WorkerLostJob += lost.Enqueue;
         pool.Initialize();
         var pid = pool.GetPoolSnapshot().Single().ProcessId;
-        Assert.True(pool.AssignJob(pid, "J", "E"));
+        Assert.True(pool.AssignJob(pid, "J", "E", null));
 
         await pool.ShutdownAsync(TimeSpan.Zero);
 
         Assert.Equal(new WorkerLostJob(pid, "J", "E", WorkerLossReason.HostStopping), Assert.Single(lost) with { Duration = null });
         Assert.Empty(pool.GetPoolSnapshot());
         Assert.Equal(1, _log.Count("Started worker"));
+    }
+
+    [Fact]
+    public async Task JobTimeout_OverridesTheDefault_InBothDirections()
+    {
+        var pool = Start(SilentWorker(), poolSize: 3); // never answers; all of this happens within StartTimeout
+        var pids = pool.GetPoolSnapshot().Select(w => w.ProcessId).ToArray();
+        Assert.True(pool.AssignJob(pids[0], "SHORT", "E1", TimeSpan.FromSeconds(5)));
+        Assert.True(pool.AssignJob(pids[1], "DEFAULT", "E2", null));
+        Assert.True(pool.AssignJob(pids[2], "LONG", "E3", TimeSpan.FromSeconds(25)));
+        async Task AssertKills(string jobId)
+        {
+            var killed = pool.KillTimedOutWorkers(TimeSpan.FromSeconds(15)).Where(w => w.CurrentJobId is not null);
+            Assert.Equal(jobId, Assert.Single(killed).CurrentJobId);
+            await WaitUntil(() => pool.GetPoolSnapshot().All(w => w.CurrentJobId != jobId));
+        }
+
+        _time.Advance(TimeSpan.FromSeconds(6));
+        await AssertKills("SHORT");
+        _time.Advance(TimeSpan.FromSeconds(10));
+        await AssertKills("DEFAULT");
+        _time.Advance(TimeSpan.FromSeconds(10));
+        await AssertKills("LONG");
     }
 
     [Fact]

@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace SkiJobControl.Core.Models;
 
 public class Job
@@ -34,6 +36,19 @@ public class Job
     public int MaxRetries { get; set; } = 3;
 
     public string? LastError { get; set; }
+
+    /// <summary>A worker running this job for longer is killed; null uses the Host's <c>JobTimeoutSeconds</c>.</summary>
+    public int? TimeoutSeconds { get; set; }
+
+    /// <summary>
+    /// Jobs that must succeed before this one can run. An id disappears once its job has succeeded; while a job in this
+    /// list is Failed, this one keeps waiting, so retrying the failed job continues the chain.
+    /// </summary>
+    public IReadOnlyList<string> WaitingFor { get; set; } = [];
+
+    /// <summary>Every attempt to run the job, oldest first. Only <c>GetJobByIdAsync</c> fills it in.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<JobExecution>? Executions { get; set; }
 
     public DateTime UpdateTimeUtc { get; set; } = DateTime.UtcNow;
 
