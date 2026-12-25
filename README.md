@@ -21,7 +21,11 @@ dotnet test  SkiJobControl.Tests
 cd SkiJobControl.Console && dotnet run   # http://localhost:5249 (UI), :5250 (gRPC)
 cd SkiJobControl.Host    && dotnet run
 ```
-或建立 `.env`（`SKIJOB_API_KEY=<至少16字元>`）後 `docker compose up --build`。
+或建立 `.env` 後 `docker compose up --build`（兩把 Key 各至少 16 字元且不可相同；網頁使用 `SKIJOB_OPERATOR_KEY`）：
+```
+SKIJOB_OPERATOR_KEY=...
+SKIJOB_HOST_KEY=...
+```
 
 ### 一鍵啟動（Windows Demo）
 ```bat
