@@ -61,6 +61,7 @@ Host 每 10 秒輸出一行 `HealthCheck`：
 * GitHub Actions CI（Windows + Ubuntu 建置與測試、弱點掃描、Docker）＋ Dependabot
 
 ## 文件
+* [互動導覽](docs/SKERPAPI-Interactive-Guide.html)（給第一次接觸的人；下載後用瀏覽器開啟）
 * [架構說明書](docs/SKERPAPI-Architecture-Document.md)
 * [開發人員手冊](docs/SKERPAPI-Developer-Handbook.md)（設定鍵、擴充指引、FAQ）
 * [發布、升級與退回](docs/SKERPAPI-Release-and-Upgrade.md)

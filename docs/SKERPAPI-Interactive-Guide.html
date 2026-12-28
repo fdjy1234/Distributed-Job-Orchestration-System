@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<title>SkiJobControl 互動導覽</title>
+<meta name="claude:search" content="SkiJobControl 分散式任務控制系統的互動說明頁。讀者選一個情境，看任務在倉庫、Host 與 Worker 之間移動，也能自己弄當 Worker、切斷主機電源或關掉 Console。深藍色模擬舞台，下方說明角色、任務狀態、重試間隔與實測數字。Interactive explainer, job queue simulator.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Noto+Sans+TC:wght@400;600&family=Noto+Serif+TC:wght@600&family=Spectral:wght@500&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0d0e18);--ink:light-dark(#14110f,#eeeff6);--soft:light-dark(#5a5d68,#a9adbd);--line:light-dark(#d5d7de,#2f3246);--blue:light-dark(#1d2bd8,#9aa5ff);--grey:light-dark(#eceef2,#181a29);--red:light-dark(#c8310f,#ff8a6b);
+--st:light-dark(#1d2bd8,#1620a0);--st2:light-dark(#1722b4,#101878);--stl:#8f99ff;--hot:#ffb199}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 Inter,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;overflow-x:clip}
+h1,h2{font-family:Spectral,"Noto Serif TC","Songti TC",serif;font-weight:600;line-height:1.2;margin:0;text-wrap:balance}
+h1{font-size:clamp(32px,4.4vw,48px)}h2{font-size:clamp(26px,3vw,36px);margin-bottom:12px}
+h3{font-size:17px;margin:0;line-height:1.4}p{margin:0;max-width:42em}
+.band{padding:clamp(28px,4vw,60px) max(5vw,16px)}.band>*{max-width:1240px;margin-inline:auto}
+button{font:inherit;font-size:15px;color:inherit;background:none;border:1px solid currentColor;border-radius:4px;min-height:44px;padding:6px 14px;cursor:pointer;line-height:1.3}
+button:disabled{opacity:.45;cursor:not-allowed}
+button:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+/* stage */
+#stage{background:var(--st);color:#fff;padding-top:clamp(20px,3vw,40px)}
+#stage button{border-color:var(--stl)}#stage button:hover:not(:disabled):not([aria-pressed=true]){background:var(--st2)}
+#stage button[aria-pressed=true]{background:#fff;color:#1722b4;border-color:#fff;font-weight:600}
+.lede{font-size:17px;margin:12px 0 20px}
+.ctl{justify-content:space-between;margin-bottom:14px}
+#world{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,8fr);gap:14px}
+.box{background:var(--st2);border-radius:6px;padding:14px}
+#con{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px 20px;align-items:center;justify-content:space-between}
+#con p,.sub{font-size:14px;color:#d5d9ff}
+.off{background:none!important;outline:1px dashed var(--stl);outline-offset:-1px}
+#repo h4{font-size:14px;font-weight:600;margin:12px 0 6px;display:flex;justify-content:space-between}
+.list{display:grid;gap:6px;align-content:start}#pend{min-height:150px}#done{min-height:102px}
+#stage button.job{display:grid;grid-template-columns:auto 1fr;gap:0 10px;width:100%;text-align:start;background:#fff;color:#14110f;border:0;padding:7px 10px;position:relative;overflow:hidden;align-items:center}
+#stage button.job:hover{background:#eef0ff}
+.job b{font-size:15px}.job span{font-size:13px;color:#50535e;text-align:end}
+.job.W{background:#c9ceff!important}.job.F{background:#ffd5c8!important}.job.F span{color:#7c1d06}
+.job.sel{box-shadow:0 0 0 3px var(--hot)}
+.job i{position:absolute;left:0;bottom:0;height:4px;background:#1d2bd8}
+#hosts{display:grid;gap:14px;align-content:start}
+.host header{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;align-items:center;margin-bottom:10px}
+.wk{display:grid;grid-template-columns:82px minmax(0,1fr) auto;gap:8px;align-items:center;min-height:52px;border-top:1px solid #4a56e6;font-size:14px;padding:4px 0}
+.wk .row{flex-wrap:nowrap;gap:6px}.wk .row button{padding:4px 10px;font-size:14px}
+.under{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:28px;margin-top:22px!important}
+#steps{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:8px}
+#steps li{padding-left:28px;position:relative;color:#bcc3ff}
+#steps li::before{content:"";position:absolute;left:3px;top:.45em;width:12px;height:12px;border:2px solid var(--stl);border-radius:50%}
+#steps li.ok,#steps li.now{color:#fff}#steps li.ok::before{background:#fff;border-color:#fff}#steps li.now::before{border-color:var(--hot);background:var(--hot)}
+#log{list-style:none;margin:8px 0 0;padding:0;font-size:14px;min-height:9.5em}#log li{display:grid;grid-template-columns:62px 1fr;gap:8px;padding:2px 0}#log time{color:#c5cbff;font-variant-numeric:tabular-nums}
+#detail{margin-top:18px;padding-top:14px;border-top:1px solid #4a56e6;font-size:15px}#detail ul{margin:6px 0 0;padding-left:1.2em;font-size:14px}
+#now{font-size:19px;font-weight:600;line-height:1.5;min-height:3em;display:flex;align-items:center;max-width:none;margin-bottom:12px}
+@media(max-width:620px){#now{font-size:17px;min-height:4.5em}}
+/* rest */
+.roles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:28px;margin-top:24px!important}
+.roles>div{border-top:3px solid var(--blue);padding-top:12px}.roles p{margin-top:6px}.roles .sm{font-size:14px;color:var(--soft)}
+.grey{background:var(--grey)}
+.pick{margin:20px auto!important}.pick button[aria-pressed=true]{background:light-dark(#1d2bd8,#9aa5ff);color:light-dark(#fff,#0d0e18);border-color:transparent;font-weight:600}
+#ways{display:grid;gap:0}.way{display:grid;grid-template-columns:minmax(0,1.2fr) 9em minmax(0,1.6fr);gap:4px 20px;padding:12px 0;border-top:1px solid var(--line)}
+.way b.F{color:var(--red)}.way b{color:var(--blue)}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(28px,5vw,72px)}
+.bars{display:grid;gap:8px;margin-top:16px}.bar{display:grid;grid-template-columns:8.5em minmax(0,1fr) 5.6em;gap:10px;align-items:center;font-size:15px}
+.bar u{display:block;height:20px;background:var(--blue);min-width:2px}.bar b{white-space:nowrap;font-variant-numeric:tabular-nums}
+.big{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px;margin-top:32px!important}.big b{display:block;font:500 clamp(34px,5vw,56px)/1.1 Spectral,"Noto Serif TC",serif;color:var(--blue)}
+.warn{display:grid;gap:14px;margin:18px auto 0!important;padding:0;list-style:none}.warn li{max-width:46em}
+.note{font-size:14px;color:var(--soft);margin-top:16px}
+code{font-size:.92em;overflow-wrap:anywhere}
+@media(max-width:900px){.roles{grid-template-columns:repeat(2,minmax(0,1fr))}.under{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:620px){#world,.two,.big,.roles{grid-template-columns:minmax(0,1fr)}.way{grid-template-columns:minmax(0,1fr)}.wk{grid-template-columns:70px minmax(0,1fr)}.wk .row{grid-column:2}.bar{grid-template-columns:7em minmax(0,1fr) 5.4em}#pend{min-height:0}}
+</style></head><body>
+
+<section class="band" id="stage">
+<div><h1>SkiJobControl 在做什麼</h1>
+<p class="lede">它把一堆背景工作（同步資料、產報表、寄信、備份）分給多台機器執行。機器或程式中途壞掉，工作會自動換人重做。選一個情境，看它怎麼運作。</p></div>
+<div class="row ctl"><div class="row" id="scn" role="group" aria-label="情境"></div>
+<div class="row" role="group" aria-label="播放"><button id="play"></button><span class="row" id="spd" role="group" aria-label="速度"></span></div></div>
+<p id="now" aria-live="polite"></p>
+<div id="world"><div class="box" id="con"></div><div class="box" id="repo"></div><div id="hosts"></div></div>
+<div class="row" id="add" style="margin-top:14px" role="group" aria-label="新增任務">
+<span class="sub">自己動手：</span><button data-a="add">新增任務</button><button data-a="urgent">新增急件</button><button data-a="bad">新增必定失敗的任務</button></div>
+<div class="under"><div><h3 id="sname"></h3><ol id="steps"></ol></div>
+<div><h3>剛剛發生的事</h3><ul id="log"></ul><div id="detail"></div></div></div>
+</section>
+
+<section class="band"><h2>四個角色，各管一件事</h2>
+<p>最關鍵的設計：任務不是由 Console 派下去的，而是 Host 有空時自己到倉庫拿。所以 Console 停了，工作照樣進行。</p>
+<div class="roles">
+<div><h3>Console，控制台</h3><p>讓人看狀態、新增任務、管理週期排程、對機器下指令。平常開一台，可再加一台備援。</p><p class="sm">網頁、REST API、Prometheus 指標都由它提供</p></div>
+<div><h3>任務倉庫</h3><p>存放所有任務和它們的狀態，是唯一的事實來源。誰拿走、拿到什麼時候，都記在這裡。</p><p class="sm">正式環境用 Oracle，開發用 JSON 檔</p></div>
+<div><h3>Host，工作機管理員</h3><p>每台機器一個。向倉庫拿任務、交給 Worker，並盯著 Worker 有沒有當掉或逾時。</p><p class="sm">每 2 秒向 Console 回報 CPU、記憶體與進度</p></div>
+<div><h3>Worker，做事的程式</h3><p>一次只做一個任務，做完直接把結果寫回倉庫。它是獨立的程式，當掉不會拖累別人。</p><p class="sm">依任務類型選擇對應的處理程式</p></div>
+</div></section>
+
+<section class="band grey"><h2>一個任務只有四種狀態</h2><p>點一個狀態，看它接下來可能變成什麼。</p>
+<div class="row pick" id="sts" role="group" aria-label="任務狀態"></div><div id="ways" aria-live="polite"></div></section>
+
+<section class="band"><div class="two">
+<div><h2>怎麼知道一台機器死了？</h2>
+<p>Host 拿走任務時只是「借」，借期 60 秒，活著就每 20 秒續借一次。機器斷電就沒人續借，到期後由其他 Host 收回。</p>
+<div class="bars" id="lease"></div>
+<p class="note">每次借出都有新的執行編號。舊的執行者就算復活，拿著舊編號也改不動任務。</p></div>
+<div><h2>失敗後隔多久再試？</h2>
+<p>每次等待加倍，最長 5 分鐘。選擇最多重試幾次：</p>
+<div class="row pick" id="rets" role="group" aria-label="最多重試次數"></div>
+<div class="bars" id="wait" style="margin-top:0"></div><p class="note" id="wsum"></p></div>
+</div></section>
+
+<section class="band grey"><h2>機器加倍，處理量也幾乎加倍</h2>
+<p>每個任務執行 1 秒，每台 Host 開 8 個 Worker 的實測結果。</p>
+<div class="bars" id="cap"></div>
+<div class="big"><div><b>2,000</b>台模擬機器同時回報，一台 Console 約用 1 個 CPU 核心、335 MB 記憶體</div><div><b>約 3.6 萬</b>個任務連跑 30 分鐘，每個都剛好執行一次（測了兩輪）</div><div><b>最長 3 秒</b>系統閒置時，新任務要等多久才開始（預設值，可調）</div></div>
+<p class="note">取自專案架構說明書 6.2 節。測試機為 4 核心，所有元件同在一台，屬保守值。</p></section>
+
+<section class="band"><h2>拿來用之前要知道的事</h2>
+<ul class="warn">
+<li><b>內建的任務類型都還是模擬的。</b>sync、report、email、backup 等目前只會等待幾秒並回報進度；要做真正的工作，得在 Worker 註冊自己的處理程式。</li>
+<li><b>任務有可能做到一半又重做。</b>系統保證狀態不會亂，但寄信、寫入其他系統這類動作仍可能發生兩次，處理程式要設計成可重複執行。</li>
+<li><b>檔案版倉庫只適合開發。</b>檔案裡有 2 萬個任務時，每秒只能處理約 5 個；正式環境請用 Oracle。</li>
+<li><b>正式環境必須設定 API Key。</b>可分成只能看（Viewer）、可以操作（Operator）、機器連線（Host）三種角色。</li>
+</ul>
+<p class="note">上方舞台是在瀏覽器裡跑的模擬，沒有連到真正的系統；任務是範例。借期、重試、輪詢與斷線判定採用專案的預設值，Worker 啟動與重新連線的時間為示意。</p></section>
+
+<script>{
+const $=i=>document.getElementById(i),calm=matchMedia('(prefers-reduced-motion:reduce)');
+const NAME={sync:'同步資料',report:'產生報表',cleanup:'清理暫存',email:'寄送通知',backup:'備份資料'},TY=Object.keys(NAME);
+let t,jobs,hosts,con,seq,wno,log,sc=0,cur,sel,speed=4,run=true,mem;
+const say=m=>{log.unshift([t,m]);log.length=Math.min(log.length,6)};
+const J=id=>jobs.find(j=>j.id===id),nm=j=>NAME[j.type]+' '+j.id;
+const add=(type,dur,o={})=>{const j={id:'J'+(++seq),type,dur,status:'P',retry:0,pri:0,at:0,wait:[],upd:t+seq/1e4,hist:[],...o};jobs.push(j);return j};
+const mkHost=(id,poll)=>({id,on:true,link:true,seen:t,linkAt:0,target:2,paused:false,ws:[],poll,renew:t+20,reclaim:t+30});
+const mkW=(ready)=>({n:++wno,ready,job:null});
+const end=(j,out,err)=>{const h=j.hist.at(-1);h.out=out;h.end=t;j.host=null;j.upd=t;j.err=err};
+const fail=(j,out,err)=>{end(j,out,err);
+  if(j.retry<3){j.retry++;const w=Math.min(5*2**(j.retry-1),300);j.status='P';j.at=t+w;say(`${nm(j)}：${out},${w} 秒後第 ${j.retry} 次重試`)}
+  else{j.status='F';say(`${nm(j)}：重試 3 次仍失敗，標為失敗`)}};
+const next=()=>jobs.filter(j=>j.status==='P'&&j.at<=t&&!j.wait.length).sort((a,b)=>b.pri-a.pri||a.upd-b.upd)[0];
+function crash(h,w,op){const j=w.job;h.ws=h.ws.filter(x=>x!==w);
+  if(op){end(j,'操作者終止');j.status='F';say(`${nm(j)}：操作者終止，不再重試`)}else fail(j,'Worker 當機');
+  h.poll=Math.min(h.poll,t+1)}
+function power(h){h.on=!h.on;if(h.on){Object.assign(h,mkHost(h.id,t+1),{link:false,linkAt:t+1});say(`Host ${h.id} 重新開機`)}
+  else{h.ws=[];say(`Host ${h.id} 斷電，手上的任務沒人續借`)}}
+function console_(){con=!con;say(con?'Console 恢復，等 Host 重新連線':'Console 停機');for(const h of hosts){h.link=false;h.linkAt=con?t+1+Math.random()*2:1e9}}
+function tick(d){t+=d;
+  for(const h of hosts){
+    if(con&&h.link){if(h.on){if(t-h.seen>=2)h.seen=t}else if(t-h.seen>=15){h.link=false;say(`Console 15 秒沒收到 Host ${h.id} 的回報，移除節點`)}}
+    if(!h.on)continue;
+    if(con&&!h.link&&t>=h.linkAt){h.link=true;h.seen=t;say(`Host ${h.id} 連上 Console`)}
+    while(h.ws.length<h.target)h.ws.push(mkW(t+1));
+    while(h.ws.length>h.target){const i=h.ws.findIndex(w=>!w.job);if(i<0)break;h.ws.splice(i,1)}
+    let go=t>=h.poll;
+    for(const w of h.ws){const j=w.job;if(!j){if(!w.up&&t>=w.ready){w.up=true;go=true}continue}
+      if(t-w.began>=j.dur){w.job=null;go=true;
+        if(j.bad)fail(j,'執行失敗');
+        else{end(j,'成功');j.status='S';say(`${nm(j)}：完成`);for(const k of jobs)if(k.wait.includes(j.id)){k.wait=k.wait.filter(x=>x!==j.id);k.upd=t}}}}
+    if(t>=h.renew){h.renew=t+20;for(const w of h.ws)if(w.job)w.job.lease=t+60}
+    if(t>=h.reclaim){h.reclaim=t+30;for(const j of jobs)if(j.status==='R'&&j.lease<=t){say(`Host ${h.id} 發現 ${j.id} 借期已過，收回`);fail(j,'借期已過')}}
+    if(go){h.poll=t+3;if(!h.paused)for(const w of h.ws){if(w.job||!w.up)continue;const j=next();if(!j)break;
+      Object.assign(j,{status:'R',host:h.id,lease:t+60,began:t});j.hist.push({host:h.id,w:w.n,start:t});w.job=j;w.began=t;say(`Host ${h.id} 拿走 ${nm(j)}`)}}
+  }
+  const s=SC[sc].steps;while(cur<s.length&&s[cur][1]()){s[cur][2]?.();cur++}
+}
+const wOf=j=>{for(const h of hosts)for(const w of h.ws)if(w.job===j)return[h,w]};
+const prog=j=>j.status==='R'?Math.min(1,(t-j.began)/j.dur):0;
+const SC=[
+{n:'平常的一天',set(){[['sync',9],['report',14],['cleanup',7],['email',11],['backup',16],['sync',8],['report',10]].forEach(a=>add(...a));sel='J1'},steps:[
+ ['任務先進倉庫排隊，還沒有人負責。',()=>true],
+ ['Host 發現有閒置的 Worker，就到倉庫拿任務。急件優先，其餘先到先拿。',()=>J('J1').hist.length],
+ ['Worker 做完，直接把結果寫回倉庫，Host 馬上再拿下一個。',()=>jobs.some(j=>j.status==='S')],
+ ['七個任務都做完了。沒有任務時，Host 每 3 秒來看一次。',()=>jobs.slice(0,7).every(j=>j.status==='S')]]},
+{n:'Worker 當掉',set(){add('report',16);add('sync',12);sel='J1'},steps:[
+ ['Worker 正在產生報表。',()=>J('J1').hist.length],
+ ['做到一半，程式當掉了。',()=>prog(J('J1'))>.5||J('J1').retry,()=>{const x=wOf(J('J1'));x&&crash(...x)}],
+ ['Host 立刻發現，把任務還回倉庫，並補上一個新的 Worker。任務要等 5 秒才能重試。',()=>J('J1').retry>0],
+ ['時間到，又被拿去做，從頭開始。',()=>J('J1').hist.length>1],
+ ['這次完成了，全程不需要人介入。',()=>J('J1').status==='S']]},
+{n:'整台主機斷電',set(){add('backup',30);add('sync',26);add('email',8);sel='J1'},steps:[
+ ['Host A 借走備份任務，借期 60 秒，每 20 秒續借。',()=>J('J1').hist.length],
+ ['Host A 突然斷電。它來不及通知任何人，倉庫還以為任務在執行。',()=>prog(J('J1'))>.3,()=>{const h=hosts[0];h.on&&power(h)}],
+ ['Console 連續 15 秒沒收到回報，把 Host A 從清單移除。',()=>!hosts[0].link],
+ ['沒人續借，借期到了。Host B 定期巡查時發現，把任務收回倉庫。',()=>J('J1').retry>0],
+ ['Host B 接手重做。',()=>J('J1').hist.length>1],
+ ['完成。機器死了，任務沒有丟。',()=>J('J1').status==='S']]},
+{n:'Console 停機',set(){[['sync',12],['report',15],['email',10],['backup',14],['cleanup',9],['sync',12],['report',10],['email',9]].forEach(a=>add(...a));sel='J5'},steps:[
+ ['兩台 Host 正在處理任務。',()=>jobs.some(j=>j.status==='R')],
+ ['Console 停機。暫時看不到狀態、不能下指令，也不能從它新增任務。',()=>t>9,()=>{mem=jobs.filter(j=>j.status==='S').length;con&&console_()}],
+ ['Host 不受影響，照樣拿任務、做完、寫回倉庫。',()=>jobs.filter(j=>j.status==='S').length>=mem+4],
+ ['Console 恢復，Host 自動重新連線。',()=>t>30,()=>{con||console_()}],
+ ['全部完成。',()=>jobs.slice(0,8).every(j=>j.status==='S')]]},
+{n:'一直失敗的任務',set(){add('email',4,{bad:1});add('sync',12);sel='J1'},steps:[
+ ['這個任務每次執行都會出錯。',()=>J('J1').hist.length],
+ ['第一次失敗，等 5 秒。',()=>J('J1').retry>0],
+ ['第二次失敗，等 10 秒。等待時間加倍，避免一直撞同一個問題。',()=>J('J1').retry>1],
+ ['第三次失敗，等 20 秒。等待期間 Worker 去做別的事。',()=>J('J1').retry>2],
+ ['重試 3 次都用完，標為失敗，留給人處理。點這個任務，可以手動重試。',()=>J('J1').status==='F']]},
+{n:'有先後順序',set(){add('cleanup',9);add('report',10,{wait:['J1']});add('email',7,{wait:['J2']});sel='J3'},steps:[
+ ['三個任務要依序做：清理、產報表、寄通知。',()=>true],
+ ['先做清理。就算 Worker 有空，後面兩個也不會被拿走。',()=>J('J1').hist.length],
+ ['清理成功，報表才解鎖。',()=>J('J2').hist.length],
+ ['報表成功，才寄出通知。若報表失敗，通知會一直等到報表重試成功。',()=>J('J3').hist.length],
+ ['依序完成。',()=>J('J3').status==='S']]}];
+
+/* render: structure only when it changes, numbers every frame */
+const chip=j=>{const s=j.status==='P'?(j.wait.length||j.at>t?'W':'P'):j.status;
+ const note={P:j.pri?'急件，等待中':'等待中',W:j.wait.length?`等 ${j.wait.join('、')} 完成`:`<em data-v="wait:${j.id}" style="font-style:normal"></em>`,R:`<em data-v="lease:${j.id}" style="font-style:normal"></em>`,S:'成功',F:'失敗'}[s];
+ return`<button class="job ${s}${sel===j.id?' sel':''}" data-job="${j.id}" data-k="${j.id}" aria-pressed="${sel===j.id}"><b>${nm(j)}</b><span>${note}</span>${s==='R'?`<i data-w="${j.id}"></i>`:''}</button>`};
+const prev={};let rects;
+function put(id,h){if(prev[id]===h)return;
+  if(!rects){rects={};if(!calm.matches)document.querySelectorAll('#world [data-job]').forEach(e=>rects[e.dataset.job]=e.getBoundingClientRect())}
+  const f=document.activeElement,k=$(id).contains(f)&&f.dataset.k;prev[id]=h;$(id).innerHTML=h;if(k)$(id).querySelector(`[data-k="${k}"]`)?.focus({preventScroll:true})}
+const clip=(a,n)=>a.slice(0,n).map(chip).join('')+(a.length>n?`<p class="sub">還有 ${a.length-n} 個</p>`:'');
+function draw(){rects=null;
+  const by=s=>jobs.filter(j=>j.status===s),live=hosts.filter(h=>h.link).length;
+  put('con',`<div><h3>Console，控制台</h3><p>${con?`看得到 ${live} 台 Host。只負責監看和下指令，不經手任務。`:'停機中。Host 不靠它也能繼續工作。'}</p></div><button data-a="con" data-k="con">${con?'關掉 Console':'啟動 Console'}</button>`);
+  $('con').classList.toggle('off',!con);
+  const orphan=by('R').filter(j=>!wOf(j)),pend=by('P').sort((a,b)=>(a.wait.length||a.at>t)-(b.wait.length||b.at>t)||b.pri-a.pri||a.upd-b.upd),fin=jobs.filter(j=>/[SF]/.test(j.status)).sort((a,b)=>b.upd-a.upd);
+  put('repo',`<h3>任務倉庫</h3><h4><span>排隊中</span><span>${pend.length}</span></h4><div class="list" id="pend">${clip(pend,7)||'<p class="sub">沒有任務在排隊</p>'}</div>${orphan.length?`<h4><span>借出後失聯，等借期到</span><span>${orphan.length}</span></h4><div class="list">${clip(orphan,4)}</div>`:''}<h4><span>已結束</span><span>成功 ${by('S').length}，失敗 ${by('F').length}</span></h4><div class="list" id="done">${clip(fin,3)||'<p class="sub">還沒有</p>'}</div>`);
+  put('hosts',hosts.map(h=>{const c=!con||!h.link?'disabled':'';return`<div class="box host ${h.on?'':'off'}"><header><div><h3>Host ${h.id}${h.paused?'，已暫停':''}</h3><span class="sub">${!h.on?(h.link?'斷電了，Console 還不知道':'斷電，已從 Console 移除'):h.link?'已連上 Console':'沒連上 Console，照常工作'}</span></div><div class="row">${h.on?`<button data-a="pause" data-h="${h.id}" data-k="p${h.id}" ${c}>${h.paused?'恢復接單':'暫停接單'}</button><button data-a="less" data-h="${h.id}" data-k="l${h.id}" aria-label="Host ${h.id} 減少 Worker" ${h.target<2?'disabled':c}>−</button><button data-a="more" data-h="${h.id}" data-k="m${h.id}" aria-label="Host ${h.id} 增加 Worker" ${h.target>3?'disabled':c}>+</button>`:''}<button data-a="power" data-h="${h.id}" data-k="o${h.id}">${h.on?'切斷電源':'重新開機'}</button></div></header>${h.on?h.ws.map(w=>`<div class="wk"><span>Worker ${w.n}</span>${w.job?chip(w.job)+`<div class="row"><button data-a="crash" data-h="${h.id}" data-n="${w.n}" data-k="c${w.n}">弄當</button><button data-a="term" data-h="${h.id}" data-n="${w.n}" data-k="t${w.n}" ${c}>終止</button></div>`:`<span class="sub">${w.up?(h.paused?'閒置，暫停接單':'閒置，等任務'):'啟動中'}</span>`}</div>`).join(''):''}</div>`}).join(''));
+  if(rects)document.querySelectorAll('#world [data-job]').forEach(e=>{const a=rects[e.dataset.job];if(!a)return;const b=e.getBoundingClientRect(),x=a.left-b.left,y=a.top-b.top;
+    if(Math.abs(x)+Math.abs(y)>6){e.style.zIndex=5;e.animate([{transform:`translate(${x}px,${y}px)`},{transform:'none'}],{duration:450,easing:'cubic-bezier(.2,.7,.2,1)'}).onfinish=()=>e.style.zIndex=''}});
+  put('steps',SC[sc].steps.map((s,i)=>`<li class="${i<cur-1||cur===SC[sc].steps.length&&i<cur?'ok':i===cur-1?'now':''}">${s[0]}</li>`).join(''));
+  put('now',SC[sc].steps[Math.max(0,cur-1)][0]);
+  put('log',log.map(([a,m])=>`<li><time>${a.toFixed(0)} 秒</time><span>${m}</span></li>`).join(''));
+  const j=J(sel);
+  put('detail',j?`<h3>${nm(j)} 的紀錄</h3>${j.hist.length?`<ul>${j.hist.map((h,i)=>`<li>第 ${i+1} 次：Host ${h.host} 的 Worker ${h.w},${h.out||(j.status==='R'?'執行中':'')}</li>`).join('')}</ul>`:'<p>還沒有人執行過。點其他任務可查看它的紀錄。</p>'}<p style="margin-top:6px">已重試 ${j.retry} 次，最多 3 次</p>${j.status==='F'?`<button data-a="retry" data-k="retry" style="margin-top:8px" ${con?'':'disabled'}>重試 ${j.id}</button>`:j.status==='P'?`<button data-a="cancel" data-k="cancel" style="margin-top:8px" ${con?'':'disabled'}>取消 ${j.id}</button>`:''}`:'');
+  document.querySelectorAll('[data-v]').forEach(e=>{const[k,id]=e.dataset.v.split(':'),q=J(id),n=Math.max(0,Math.ceil((k==='wait'?q.at:q.lease)-t)),s=k==='wait'?`${n} 秒後重試`:n?`借期剩 ${n} 秒`:'借期已過，等人收回';if(e.textContent!==s)e.textContent=s});
+  document.querySelectorAll('[data-w]').forEach(e=>{const q=J(e.dataset.w);e.style.width=(wOf(q)?prog(q)*100:0)+'%'});
+  document.querySelectorAll('#add button').forEach(b=>b.disabled=!con);
+}
+const press=(id,f)=>[...$(id).children].forEach((b,i)=>b.setAttribute('aria-pressed',f(i)));
+function start(i){sc=i;t=0;seq=0;wno=0;jobs=[];log=[];con=true;cur=0;hosts=[mkHost('A',1),mkHost('B',2)];
+  for(const h of hosts)h.ws=[mkW(0),mkW(0)].map(w=>({...w,up:true}));
+  SC[i].set();$('sname').textContent=SC[i].n;press('scn',k=>k===i);while(t<3)tick(.1);setRun(true);draw()}
+const setRun=v=>{run=v;$('play').textContent=v?'暫停':'播放'};
+const SP=[1,4,10];
+$('scn').innerHTML=SC.map((s,i)=>`<button data-s="${i}">${s.n}</button>`).join('');
+$('spd').innerHTML=SP.map(s=>`<button data-x="${s}">${s} 倍速</button>`).join('');press('spd',i=>SP[i]===speed);
+$('play').onclick=()=>setRun(!run);
+$('scn').onclick=e=>{const b=e.target.closest('button');b&&start(+b.dataset.s)};
+$('spd').onclick=e=>{const b=e.target.closest('button');if(b){speed=+b.dataset.x;press('spd',i=>SP[i]===speed)}};
+$('stage').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+  if(d.job){sel=d.job;return draw()}if(!d.a)return;
+  const h=hosts.find(x=>x.id===d.h),w=h?.ws.find(x=>x.n==d.n),j=J(sel),r=()=>TY[seq%5],len=()=>8+seq*5%9;
+  ({add(){sel=add(r(),len()).id;say(`新增 ${nm(J(sel))}`)},urgent(){sel=add(r(),len(),{pri:10}).id;say(`新增急件 ${nm(J(sel))}`)},bad(){sel=add(r(),4,{bad:1}).id;say(`新增必定失敗的 ${nm(J(sel))}`)},
+   con:console_,power(){power(h)},pause(){h.paused=!h.paused;h.poll=Math.min(h.poll,t);say(`Console 指令：Host ${h.id} ${h.paused?'暫停接單，手上的會做完':'恢復接單'}`)},
+   less(){h.target--;say(`Console 指令：Host ${h.id} 減為 ${h.target} 個 Worker`)},more(){h.target++;say(`Console 指令：Host ${h.id} 增為 ${h.target} 個 Worker`)},
+   crash(){w?.job&&crash(h,w)},term(){w?.job&&crash(h,w,true)},
+   retry(){Object.assign(j,{status:'P',retry:0,at:0,upd:t});say(`${nm(j)}：手動重試`)},cancel(){j.status='F';j.upd=t;say(`${nm(j)}：已取消`)}})[d.a]();draw()});
+let last=0;
+const loop=n=>{const d=Math.min(.1,(n-last)/1000)*speed;last=n;if(run){for(let k=d;k>0;k-=.1)tick(Math.min(.1,k));draw()}requestAnimationFrame(loop)};
+
+/* lower sections */
+const ST=[['排隊中 Pending',[['Host 有空閒的 Worker','執行中','借出 60 秒，產生新的執行編號'],['操作者取消','失敗','只有還在排隊的任務可以取消']]],
+['執行中 Processing',[['Worker 順利做完','成功','正在等它的後續任務同時解鎖'],['執行出錯、Worker 當機、逾時或借期已過','排隊中','還有重試次數時，扣一次並延後再試'],['同上，但重試次數已用完','失敗','保留最後的錯誤訊息'],['操作者終止','失敗','直接失敗，不會自動重試'],['Host 正常關機，任務來不及做完','排隊中','先等 30 秒讓它做完；歸還時不扣重試次數']]],
+['成功 Succeeded',[['超過 30 天','刪除','由 Console 自動清理，天數可調']]],
+['失敗 Failed',[['操作者重試','排隊中','重試次數歸零，立即可執行'],['超過 30 天','刪除','還有其他任務在等它時，不會刪除']]]];
+$('sts').innerHTML=ST.map((s,i)=>`<button data-i="${i}">${s[0]}</button>`).join('');
+const ways=i=>{press('sts',k=>k===i);$('ways').innerHTML=ST[i][1].map(w=>`<div class="way"><span>${w[0]}</span><b class="${w[1]==='失敗'?'F':''}">→ ${w[1]}</b><span>${w[2]}</span></div>`).join('')};
+$('sts').onclick=e=>{const b=e.target.closest('button');b&&ways(+b.dataset.i)};ways(1);
+const bars=(id,a,max)=>$(id).innerHTML=a.map(([l,v,x])=>`<div class="bar"><span>${l}</span><div><u style="width:${v/max*100}%"></u></div><b>${x}</b></div>`).join('');
+bars('lease',[['每次續借間隔',20,'20 秒'],['Console 判定斷線',15,'15 秒'],['巡查過期借用',30,'30 秒'],['任務借期',60,'60 秒']],60);
+bars('cap',[['1 台 Host',7.8,'7.8 個/秒'],['2 台 Host',15.4,'15.4 個/秒'],['4 台 Host',30.7,'30.7 個/秒']],30.7);
+const RT=[0,1,3,5,8],dur=s=>s<60?s+' 秒':Math.floor(s/60)+' 分'+(s%60?' '+s%60+' 秒':'');
+$('rets').innerHTML=RT.map(r=>`<button data-r="${r}">${r} 次${r===3?'（預設）':''}</button>`).join('');
+const rets=r=>{press('rets',i=>RT[i]===r);const a=Array.from({length:r},(_,i)=>Math.min(5*2**i,300));bars('wait',a.map((s,i)=>[`第 ${i+1} 次重試前`,s,dur(s)]),Math.max(...a,1));
+  $('wsum').textContent=r?`最多執行 ${r+1} 次，光是等待共 ${dur(a.reduce((x,y)=>x+y,0))}。`:'失敗一次就直接標為失敗。'};
+$('rets').onclick=e=>{const b=e.target.closest('button');b&&rets(+b.dataset.r)};rets(3);
+start(0);requestAnimationFrame(n=>{last=n;loop(n)});
+}</script></body></html>
